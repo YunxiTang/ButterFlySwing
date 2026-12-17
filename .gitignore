@@ -6,3 +6,7 @@
 wandb/
 *.DS_Store
 .venv/
+third_party/
+runs/
+datasets/
+*.egg-info/

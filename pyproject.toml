@@ -16,6 +16,17 @@ dependencies = [
     "wandb>=0.22.3",
 ]
 
+[project.optional-dependencies]
+# Sharpa hand + balisong simulation on GPU (metamotivo/envs/balisong, scripts/balisong)
+balisong = [
+    "mujoco>=4.1.0",
+    "mujoco-warp>=4.1.0",
+    # procedural knife meshes (metamotivo/envs/balisong/mesh_gen.py)
+    "trimesh>=4.0",
+    "shapely>=2.0",
+    "mapbox-earcut>=1.0",
+]
+
 [project.urls]
 Homepage = "https://arxiv.org/abs/2510.00739"
 
