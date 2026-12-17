@@ -19,11 +19,16 @@ import torch
 
 class EpisodeRecorder:
     def __init__(self, num_envs: int, obs_dim: int, act_dim: int, phys_dim: int, max_len: int, out_dir: str | Path,
-                 device: torch.device, prefix: str = "episode", min_len: int = 5):  # fmt: skip
+                 device: torch.device, prefix: str = "episode", min_len: int = 5,
+                 tags: list[str] | None = None):  # fmt: skip
         self.N, self.max_len, self.min_len = num_envs, max_len, min_len
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.prefix = prefix
+        # optional per-env episode tag (e.g. which expert drove it), written into the file name
+        self.tags = tags
+        self.tag = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.tag_counts = {t: 0 for t in tags} if tags else {}
         T = max_len + 1
         self.obs = torch.zeros((num_envs, T, obs_dim), device=device)
         self.act = torch.zeros((num_envs, T, act_dim), device=device)
@@ -65,6 +70,7 @@ class EpisodeRecorder:
     def _save(self, done: torch.Tensor) -> None:
         idx = done.nonzero().squeeze(-1)
         lengths = self.t[idx].cpu().numpy()
+        tags = self.tag[idx].cpu().numpy()
         Lmax = int(lengths.max())
         obs = self.obs[idx, : Lmax + 1].cpu().numpy()
         act = self.act[idx, : Lmax + 1].cpu().numpy()
@@ -73,7 +79,10 @@ class EpisodeRecorder:
         for j, L in enumerate(lengths):
             if L < self.min_len:
                 continue
-            path = self.out_dir / f"{self.prefix}_{self.n_episodes:07d}_{L}.npz"
+            tag = f"_{self.tags[tags[j]]}" if self.tags else ""
+            path = self.out_dir / f"{self.prefix}{tag}_{self.n_episodes:07d}_{L}.npz"
+            if self.tags:
+                self.tag_counts[self.tags[tags[j]]] += 1
             self.n_episodes += 1
             self.n_transitions += int(L)
             self.n_terminated += int(disc[j, L, 0] == 0)

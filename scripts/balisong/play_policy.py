@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw
 
 from metamotivo.envs.balisong.tasks import TASKS, make_reward_fn
 from metamotivo.envs.balisong.warp_env import N_HAND, OBS_DIM, BalisongEnvConfig, BalisongWarpEnv
-from scripts.balisong.train_ppo import ActorCritic, PPOConfig
+from scripts.balisong.train_ppo import ActorCritic, PPOConfig, load_start_bank
 
 
 @dataclasses.dataclass
@@ -38,6 +38,7 @@ class Args:
     viewer: bool = False
     device: str = "cuda:0"
     seed: int = 1
+    start_bank: str | None = None  # initial states from a file (as train_ppo.py --start_bank) instead of the task's reset
 
 
 def rollout(args: Args):
@@ -51,6 +52,8 @@ def rollout(args: Args):
     )
     env = BalisongWarpEnv(cfg)
     env.reward_fn = rf = make_reward_fn(task)
+    if args.start_bank:
+        load_start_bank(env, args.start_bank, 1.0, args.seed)
     ac = ActorCritic(ck.get("obs_dim", OBS_DIM), N_HAND, PPOConfig(**{**ck["ppo"], "hidden": tuple(ck["ppo"]["hidden"])}))
     ac.load_state_dict(ck["model"])
     ac.to(env.device).eval()
@@ -61,6 +64,7 @@ def rollout(args: Args):
     qpos = np.zeros((T + 1, N, nq))
     qpos[0] = env.qpos.cpu().numpy()
     hud = np.zeros((T + 1, N, 6))  # hinge_bite, hinge_safe, cumulative return, success, alive, blade on hand
+    hud[0, :, :2] = env.qpos[:, env.kq + 7 : env.kq + 9].cpu().numpy()
     hud[0, :, 4] = 1
     alive = torch.ones(N, dtype=torch.bool, device=env.device)
     ret = torch.zeros(N, device=env.device)
@@ -131,7 +135,7 @@ def render_video(args: Args, env, ck, qpos, hud, end_reason, dt):
             g.text((8, 6), f"#{i}  t={t * dt:4.2f}s  return {ret:6.1f}", fill=(255, 255, 255))
             g.text((8, 20), f"bite {math.degrees(bite):5.1f} deg   safe {math.degrees(safe):5.1f} deg", fill=(255, 255, 255))
             if succ:
-                g.text((8, 34), "OPEN + HELD" if ck["task"] == "open" else "2+ CLEAN FLIPS", fill=(80, 255, 80))
+                g.text((8, 34), {"open": "OPEN + HELD", "close": "CLOSED + HELD"}.get(ck["task"], "2+ CLEAN FLIPS"), fill=(80, 255, 80))
             if cut:
                 g.text((8, 62), "BLADE ON HAND", fill=(255, 60, 60))
             if not alive:

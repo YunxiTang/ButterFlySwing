@@ -34,7 +34,7 @@ class TaskSpec:
     # one-off penalty when the knife is dropped (episode terminates); without it, once penalties make the
     # expected future reward negative, dropping the knife early becomes the best way to end the episode
     drop_penalty: float = 20.0
-    tracker: Callable[[], "KnifeFlipTracker"] | None = None  # per-env memory, see KnifeFlipTracker
+    tracker: Callable[[], "KnifeFlipTracker | PotentialShaping"] | None = None  # per-env memory, see KnifeFlipTracker
 
     @property
     def extra_obs_dim(self) -> int:
@@ -128,8 +128,49 @@ class KnifeFlipTracker:
         return torch.cat([self.last_end[:, None] * 2 - 1, self.reached.float() * 2 - 1, rel], -1)
 
 
+class PotentialShaping:
+    """Per-env memory of phi(s) for progress shaping: the reward is weight * (phi(s') - phi(s)).
+
+    Unlike a per-step reward on phi itself, holding a state halfway (e.g. the knife clamped half-closed
+    in a fist) earns nothing; only getting closer to the goal does, and backing off is charged.
+    No policy features (feature_dim 0): the shaping depends on the current state only.
+    """
+
+    feature_dim = 0
+
+    def __init__(self, phi: Callable[[State], torch.Tensor], weight: float):
+        self.phi_fn, self.weight, self.phi = phi, weight, None
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        phi = self.phi_fn(s)
+        if self.phi is None or mask is None:
+            self.phi = phi
+        else:
+            self.phi[mask] = phi[mask]
+
+    def __call__(self, s: State) -> torch.Tensor:
+        phi = self.phi_fn(s)
+        r = self.weight * (phi - self.phi)
+        self.phi = phi
+        return r
+
+    def features(self) -> torch.Tensor:
+        return torch.zeros((len(self.phi), 0), device=self.phi.device)
+
+
 def open_success(s: State) -> torch.Tensor:
     return (held(s) > 0.5) & (s["hinge"] > 0.9 * math.pi).all(-1) & (s["blade_contact"] == 0)
+
+
+def r_close_both(s: State) -> torch.Tensor:
+    """Both handles closing while held. Mostly scored on the *more* open handle (like r_open on the less
+    open one), so shutting one handle and leaving the other open earns little."""
+    x = (s["hinge"] / math.pi).clamp(0, 1)
+    return held(s) * (0.3 * (1 - x.mean(-1)) + 0.7 * (1 - x.max(-1).values))
+
+
+def close_success(s: State) -> torch.Tensor:
+    return (held(s) > 0.5) & (s["hinge"] < CLOSED_ANGLE).all(-1) & (s["blade_contact"] == 0)
 
 
 def flip_success(s: State) -> torch.Tensor:
@@ -144,6 +185,19 @@ TASKS: dict[str, TaskSpec] = {
         reward=lambda s: r_open(s) + 1.0 * open_success(s).float(),
         success=open_success,
         reset=ResetConfig(p_rest_closed=0.6, p_rest_open=0.0, p_air=0.4),
+    ),
+    # basic closing: from an open (or partly open) knife held in the hand to both handles shut around the
+    # blade, knife still in hand, blade off the hand. Train with --start_bank (end states of the open
+    # expert, scripts/balisong/make_start_bank.py) so it starts where the open expert leaves off and the
+    # two chain into flips; the rest_open reset below is only the fallback mixture.
+    # Progress towards closed is paid as shaping (a full close from open is worth 10 in total), not per
+    # step: a per-step reward on how closed the handles are was farmed by clamping the knife half-closed
+    # (~50 deg) in a fist. The only per-step reward is for the knife fully and cleanly closed.
+    "close": TaskSpec(
+        reward=lambda s: 1.0 * close_success(s).float(),
+        success=close_success,
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
     ),
     # repeated full openings / closings (half-flips) without dropping the knife or touching the blade;
     # the reward comes from the tracker (progress shaping + per-half-flip bonus)

@@ -54,6 +54,10 @@ class Args:
     # normalizer for the env-observation inputs only; weights for task-memory inputs start at zero (the
     # source's task memory may mean something else); exploration noise starts fresh
     init_from: str | None = None
+    # initial states from a file (qpos / qvel / act, e.g. scripts/balisong/make_start_bank.py) replacing
+    # this fraction of the env's state bank; the rest stays the task's reset mixture
+    start_bank: str | None = None
+    start_bank_frac: float = 0.8
     env: BalisongEnvConfig = dataclasses.field(default_factory=BalisongEnvConfig)
     ppo: PPOConfig = dataclasses.field(default_factory=PPOConfig)
 
@@ -130,12 +134,27 @@ def warm_start(ac: ActorCritic, src: dict[str, torch.Tensor]) -> None:
             raise ValueError(f"cannot warm start {k}: {tuple(v.shape)} -> {tuple(t.shape)}")
 
 
+def load_start_bank(env: BalisongWarpEnv, path: str, frac: float, seed: int) -> None:
+    """Replace a fraction of env's initial-state bank with states from a file."""
+    bank = torch.load(path, map_location=env.device)
+    n_env = len(env.bank_qpos)
+    k = int(round(frac * n_env))
+    g = torch.Generator(device=env.device).manual_seed(seed)
+    j = torch.randint(0, len(bank["qpos"]), (k,), device=env.device, generator=g)
+    env.bank_qpos = torch.cat([bank["qpos"][j], env.bank_qpos[k:]])
+    env.bank_qvel = torch.cat([bank["qvel"][j], env.bank_qvel[k:]])
+    env.bank_act = torch.cat([bank["act"][j], env.bank_act[k:]])
+    print(f"start bank: {k}/{n_env} initial states from {path} ({len(bank['qpos'])} available)", flush=True)
+
+
 def main(args: Args) -> None:
     torch.manual_seed(args.seed)
     task = TASKS[args.task]
     env_cfg = dataclasses.replace(args.env, reset=task.reset, seed=args.seed)
     env = BalisongWarpEnv(env_cfg)
     env.reward_fn = rf = make_reward_fn(task)
+    if args.start_bank:
+        load_start_bank(env, args.start_bank, args.start_bank_frac, args.seed)
     dev, N, T, P = env.device, env.num_envs, args.ppo.horizon, args.ppo
     obs_dim = OBS_DIM + task.extra_obs_dim  # env observation + task memory (e.g. half-flip tracker)
 
