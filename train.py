@@ -28,10 +28,13 @@ import wandb
 
 from metamotivo.agents import Agent
 from metamotivo.base import BaseConfig
+from metamotivo.data_loading.balisong import BalisongDataConfig
 from metamotivo.data_loading.dmc import DMCDataConfig
 from metamotivo.data_loading.ogbench import OGBenchDataConfig
+from metamotivo.envs.balisong.td_jepa_env import BalisongGymEnvConfig
 from metamotivo.envs.dmc import DMCEnvConfig
 from metamotivo.envs.ogbench import OGBenchEnvConfig
+from metamotivo.evaluations.balisong import BalisongRewardEvalConfig
 from metamotivo.evaluations.dmc import DMCRewardEvalConfig
 from metamotivo.evaluations.ogbench import OGBenchRewardEvalConfig
 from metamotivo.misc.loggers import CSVLogger
@@ -42,12 +45,12 @@ TRAIN_LOG_FILENAME = "train_log.txt"
 CHECKPOINT_DIR_NAME = "checkpoint"
 
 
-Env = DMCEnvConfig | OGBenchEnvConfig
-DataLoading = DMCDataConfig | OGBenchDataConfig
+Env = DMCEnvConfig | OGBenchEnvConfig | BalisongGymEnvConfig
+DataLoading = DMCDataConfig | OGBenchDataConfig | BalisongDataConfig
 
 # Stackoverflow #70914419
 Evaluation = tp.Annotated[
-    tp.Union[DMCRewardEvalConfig, OGBenchRewardEvalConfig],
+    tp.Union[DMCRewardEvalConfig, OGBenchRewardEvalConfig, BalisongRewardEvalConfig],
     pydantic.Field(discriminator="name"),
 ]
 

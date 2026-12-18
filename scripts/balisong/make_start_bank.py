@@ -33,7 +33,7 @@ from metamotivo.envs.balisong.scene import KNIFE_PREFIX
 from metamotivo.envs.balisong.rewards import held
 from metamotivo.envs.balisong.tasks import CLOSED_ANGLE, OPEN_ANGLE, TASKS, make_reward_fn
 from metamotivo.envs.balisong.warp_env import N_HAND, OBS_DIM, BalisongEnvConfig, BalisongWarpEnv, quat_mul, quat_to_mat
-from scripts.balisong.train_ppo import ActorCritic, PPOConfig
+from scripts.balisong.train_ppo import ActorCritic, PPOConfig, load_start_bank
 
 
 @dataclasses.dataclass
@@ -47,6 +47,8 @@ class Args:
     per_step: int = 512  # states kept per env step at most
     size: int = 131072
     min_mean_hinge_deg: float = 120.0
+    max_hinge_deg: float = 180.0  # keep only states whose more open handle is below this (e.g. 20: closed)
+    start_bank: str | None = None  # the expert's episodes start from this bank (e.g. close: open-expert states)
     partial_frac: float = 0.0  # fraction of the output bank that is partly-closed states
     deterministic: bool = False
     device: str = "cuda:0"
@@ -61,7 +63,7 @@ def collect_expert_states(args: Args, env: BalisongWarpEnv):
     ac.load_state_dict(ck["model"])
     ac.to(env.device).eval()
 
-    nq, min_hinge = env.mj_model.nq, math.radians(args.min_mean_hinge_deg)
+    nq, min_hinge, max_hinge = env.mj_model.nq, math.radians(args.min_mean_hinge_deg), math.radians(args.max_hinge_deg)
     qs, vs, acts = [], [], []
     obs = rf.policy_obs(env.reset())
     for t in range(args.steps):
@@ -72,7 +74,7 @@ def collect_expert_states(args: Args, env: BalisongWarpEnv):
         obs = rf.policy_obs(obs)
         s = info["state"]  # pre-reset state, matching final_physics
         ok = (step_in_episode >= args.min_step) & ~term & (held(s) > 0.5) & (s["blade_contact"] == 0)
-        ok &= s["hinge"].mean(-1) >= min_hinge
+        ok &= (s["hinge"].mean(-1) >= min_hinge) & (s["hinge"].max(-1).values <= max_hinge)
         idx = ok.nonzero().squeeze(-1)
         idx = idx[torch.randperm(len(idx), device=idx.device)[: args.per_step]]
         phys = info["final_physics"][idx]
@@ -153,6 +155,8 @@ def main(args: Args) -> None:
                                             reset=dataclasses.replace(task.reset, state_bank_size=args.num_envs)))
     env.reward_fn = make_reward_fn(task)
     torch.manual_seed(args.seed)
+    if args.start_bank:
+        load_start_bank(env, args.start_bank, 1.0, args.seed)
 
     if args.from_bank:
         bank = torch.load(args.from_bank, map_location=env.device)
