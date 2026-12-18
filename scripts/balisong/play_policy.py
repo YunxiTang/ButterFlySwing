@@ -135,7 +135,7 @@ def render_video(args: Args, env, ck, qpos, hud, end_reason, dt):
             g.text((8, 6), f"#{i}  t={t * dt:4.2f}s  return {ret:6.1f}", fill=(255, 255, 255))
             g.text((8, 20), f"bite {math.degrees(bite):5.1f} deg   safe {math.degrees(safe):5.1f} deg", fill=(255, 255, 255))
             if succ:
-                g.text((8, 34), {"open": "OPEN + HELD", "close": "CLOSED + HELD"}.get(ck["task"], "2+ CLEAN FLIPS"), fill=(80, 255, 80))
+                g.text((8, 34), {"open": "OPEN + HELD", "close": "CLOSED + HELD", "hold": "HELD"}.get(ck["task"], "2+ CLEAN FLIPS"), fill=(80, 255, 80))
             if cut:
                 g.text((8, 62), "BLADE ON HAND", fill=(255, 60, 60))
             if not alive:

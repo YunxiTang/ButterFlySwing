@@ -1,0 +1,60 @@
+{
+    "name": "TDJEPAModel",
+    "device": "cuda",
+    "archi": {
+        "name": "TDJEPAModelArchiConfig",
+        "phi_dim": 256,
+        "psi_dim": 50,
+        "norm_z": true,
+        "rgb_encoder": {
+            "name": "Identity"
+        },
+        "augmentator": {
+            "name": "Identity"
+        },
+        "phi_predictor": {
+            "name": "ForwardArchi",
+            "hidden_dim": 1024,
+            "model": "simple",
+            "hidden_layers": 1,
+            "embedding_layers": 2,
+            "num_parallel": 2,
+            "ensemble_mode": "batch"
+        },
+        "psi_predictor": {
+            "name": "ForwardArchi",
+            "hidden_dim": 1024,
+            "model": "simple",
+            "hidden_layers": 1,
+            "embedding_layers": 2,
+            "num_parallel": 2,
+            "ensemble_mode": "batch"
+        },
+        "phi_mlp_encoder": {
+            "name": "BackwardArchi",
+            "hidden_dim": 256,
+            "hidden_layers": 0,
+            "norm": true
+        },
+        "psi_mlp_encoder": {
+            "name": "BackwardArchi",
+            "hidden_dim": 256,
+            "hidden_layers": 2,
+            "norm": true
+        },
+        "actor": {
+            "name": "simple",
+            "model": "simple",
+            "hidden_dim": 1024,
+            "hidden_layers": 1,
+            "embedding_layers": 2
+        }
+    },
+    "obs_normalizer": {
+        "name": "BatchNormNormalizerConfig",
+        "momentum": 0.01
+    },
+    "actor_std": 0.2,
+    "actor_use_full_encoder": true,
+    "symmetric": false
+}
