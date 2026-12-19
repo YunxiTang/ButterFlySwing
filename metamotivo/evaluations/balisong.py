@@ -5,6 +5,13 @@ For each task: label next-state physics sampled from the replay buffer with the 
 (model.reward_inference), then roll the policy out in the batched MJWarp env from the task's start states
 and report the task reward, success rate (success seen in the episode and knife not dropped), drop rate
 and blade-on-hand rate.
+
+Tasks that start from the open task's reset mixture (closed knife resting in the hand, or thrown mid-air above
+it) are scored on the two start families separately, as "<task>@hand" and "<task>@air" (split_open_reset):
+the air starts are a catch, often physically impossible, and would otherwise hide how well the trick itself
+works from a held knife. The printed "mix" line weights them as the open reset does (p_rest_closed : p_air).
+Likewise close (split_close_bank) is scored separately from the open-expert states in its bank ("close@open")
+and from their synthetic partly-closed versions ("close@partial", see make_start_bank.py --partial_frac).
 """
 
 
@@ -76,6 +83,8 @@ class BalisongRewardEvalConfig(BaseConfig):
     episode_steps: int = 300
     num_inference_samples: int = 50_000
     close_bank: str = "datasets/balisong_starts/open_expert_partclosed.pt"
+    split_open_reset: bool = True  # score "open_reset" tasks on in-hand and air starts separately
+    split_close_bank: bool = True  # score "close_bank" tasks on open-expert and partly-closed starts separately
     device: str = "cuda:0"  # for the MJWarp env
     seed: int = 0
 
@@ -95,11 +104,18 @@ class BalisongRewardEvaluation:
                                                            episode_steps=c.episode_steps, reset=TASKS["open"].reset))
         env.reward_fn = lambda s, a: torch.zeros(len(a), device=env.device)  # to get info["state"]
         self.banks["open_reset"] = (env.bank_qpos, env.bank_qvel, env.bank_act)
-        env.cfg.reset = ResetConfig(p_rest_closed=0.5, p_rest_open=0.5, p_air=0.0)
-        env.build_state_bank(4 * c.num_envs)
-        self.banks["rest"] = (env.bank_qpos, env.bank_qvel, env.bank_act)
+        for key, mix in (("rest", (0.5, 0.5, 0.0)), ("hand", (1.0, 0.0, 0.0)), ("air", (0.0, 0.0, 1.0))):
+            env.cfg.reset = ResetConfig(p_rest_closed=mix[0], p_rest_open=mix[1], p_air=mix[2])
+            env.build_state_bank(4 * c.num_envs)
+            self.banks[key] = (env.bank_qpos, env.bank_qvel, env.bank_act)
         b = torch.load(c.close_bank, map_location=env.device)
         self.banks["close_bank"] = (b["qpos"], b["qvel"], b["act"])
+        self.p_partial = None
+        if "partial" in b:
+            part = b["partial"].to(env.device).bool()
+            self.p_partial = part.float().mean().item()
+            self.banks["close_open"] = (b["qpos"][~part], b["qvel"][~part], b["act"][~part])
+            self.banks["close_partial"] = (b["qpos"][part], b["qvel"][part], b["act"][part])
 
     def _infer_z(self, model, task: EvalTask, replay_buffer) -> tuple[torch.Tensor, dict]:
         batch = replay_buffer["train"].sample(self.cfg.num_inference_samples)
@@ -109,9 +125,9 @@ class BalisongRewardEvaluation:
         return z.reshape(1, -1), {"relabel_reward#mean": r.mean().item(), "relabel_reward#std": r.std().item()}
 
     @torch.no_grad()
-    def _rollout(self, model, task: EvalTask, z: torch.Tensor) -> dict[str, np.ndarray]:
+    def _rollout(self, model, task: EvalTask, z: torch.Tensor, start: str) -> dict[str, np.ndarray]:
         env, N = self.env, self.cfg.num_envs
-        env.bank_qpos, env.bank_qvel, env.bank_act = self.banks[task.start]
+        env.bank_qpos, env.bank_qvel, env.bank_act = self.banks[start]
         obs = env.reset()
         alive = torch.ones(N, dtype=torch.bool, device=env.device)
         ret = torch.zeros(N, device=env.device)
@@ -154,18 +170,33 @@ class BalisongRewardEvaluation:
             self._setup()
         model = extract_model(agent_or_model)
         eval_metrics, wandb_dict = {}, {}
+        p_hand = TASKS["open"].reset.p_rest_closed / (TASKS["open"].reset.p_rest_closed + TASKS["open"].reset.p_air)
         for name in self.cfg.tasks:
             task = EVAL_TASKS[name]
+            if task.start == "open_reset" and self.cfg.split_open_reset:
+                starts = {f"{name}@hand": "hand", f"{name}@air": "air"}
+                weights = (p_hand, 1 - p_hand)
+            elif task.start == "close_bank" and self.cfg.split_close_bank and self.p_partial is not None:
+                starts = {f"{name}@open": "close_open", f"{name}@partial": "close_partial"}
+                weights = (1 - self.p_partial, self.p_partial)
+            else:
+                starts = {name: task.start}
             with torch.no_grad(), eval_mode(model):
                 z, relabel_metrics = self._infer_z(model, task, replay_buffer)
-                st = self._rollout(model, task, z)
-            summary = {k: float(np.mean(v)) for k, v in st.items()}
-            print(f"[balisong eval t={timestep}] {name}: " + ", ".join(f"{k} {v:.3f}" for k, v in summary.items())
-                  + f" | relabel mean {relabel_metrics['relabel_reward#mean']:.3f}", flush=True)
-            eval_metrics[name] = st
-            for k, v in summary.items():
-                wandb_dict[f"{name}/{k}"] = v
-            wandb_dict.update({f"{name}/{k}": v for k, v in relabel_metrics.items()})
+                results = {key: self._rollout(model, task, z, start) for key, start in starts.items()}
+            summaries = {}
+            for key, st in results.items():
+                summaries[key] = summary = {k: float(np.mean(v)) for k, v in st.items()}
+                print(f"[balisong eval t={timestep}] {key}: " + ", ".join(f"{k} {v:.3f}" for k, v in summary.items())
+                      + f" | relabel mean {relabel_metrics['relabel_reward#mean']:.3f}", flush=True)
+                eval_metrics[key] = st
+                wandb_dict.update({f"{key}/{k}": v for k, v in summary.items()})
+                wandb_dict.update({f"{key}/{k}": v for k, v in relabel_metrics.items()})
+            if len(results) == 2:
+                h, a = summaries.values()
+                mix = {k: weights[0] * h[k] + weights[1] * a[k] for k in h}
+                print(f"[balisong eval t={timestep}] {name}@mix: " + ", ".join(f"{k} {v:.3f}" for k, v in mix.items()), flush=True)
+                wandb_dict.update({f"{name}@mix/{k}": v for k, v in mix.items()})
         if logger is not None:
             for name, st in eval_metrics.items():
                 n = len(st["reward"])
