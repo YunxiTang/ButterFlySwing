@@ -35,6 +35,7 @@ class PPOConfig:
     entropy_coef: float = 0.0
     lr: float = 3e-4
     target_kl: float = 0.016  # adaptive learning rate
+    lr_min: float = 1e-5  # floor of the adaptive learning rate
     max_grad_norm: float = 1.0
     init_log_std: float = -0.7
     min_std: float = 0.0  # floor on the exploration noise (keeps exploring tasks whose key skill is rare)
@@ -266,7 +267,7 @@ def main(args: Args) -> None:
                 kls.append(kl), pls.append(pg.item()), vls.append(vl.item())
                 # adaptive learning rate on the approximate KL
                 if kl > 2 * P.target_kl:
-                    lr = max(lr / 1.5, 1e-5)
+                    lr = max(lr / 1.5, P.lr_min)
                 elif kl < P.target_kl / 2:
                     lr = min(lr * 1.5, 1e-3)
                 for g in opt.param_groups:

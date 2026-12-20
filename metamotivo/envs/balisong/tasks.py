@@ -173,6 +173,32 @@ def close_success(s: State) -> torch.Tensor:
     return (held(s) > 0.5) & (s["hinge"] < CLOSED_ANGLE).all(-1) & (s["blade_contact"] == 0)
 
 
+def r_close_speed(s: State, vmax: float = 8.0) -> torch.Tensor:
+    """Speed of the more open handle towards closed (rad/s / vmax, capped at 1) while held and not yet closed.
+
+    A dense signal for the flick that frees a knife hanging half-closed from a pinch grip (see "close_speed"):
+    progress shaping alone pays nothing until the handle actually moves, and from that grip random
+    exploration almost never produces the swing."""
+    h, v = s["hinge"], s["hinge_vel"]
+    i = h.argmax(-1, keepdim=True)
+    closing = (-v.gather(-1, i).squeeze(-1)).clamp(min=0)  # hinge angle decreasing = closing
+    not_closed = h.max(-1).values > CLOSED_ANGLE
+    return held(s) * (closing / vmax).clamp(max=1.0) * not_closed.float()
+
+
+def r_open_speed(s: State, vmax: float = 8.0) -> torch.Tensor:
+    """Speed of the less open handle towards open (rad/s / vmax, capped at 1) while held and not yet open.
+
+    The open counterpart of r_close_speed, for the open expert's air-start stall: a knife caught nearly
+    open (one handle ~160 deg, the other stuck at ~120 deg) with a finger or the palm between the handles.
+    r_open already pays ~0.7 per step there, and freeing the handle means first moving the finger out."""
+    h, v = s["hinge"], s["hinge_vel"]
+    i = h.argmin(-1, keepdim=True)
+    opening = v.gather(-1, i).squeeze(-1).clamp(min=0)  # hinge angle increasing = opening
+    not_open = h.min(-1).values < 0.9 * math.pi  # open_success threshold
+    return held(s) * (opening / vmax).clamp(max=1.0) * not_open.float()
+
+
 def flip_success(s: State) -> torch.Tensor:
     """At least two clean knife half-flips (e.g. a full opening, then a full closing) in the episode so far."""
     return s["half_flips"] >= 2
@@ -183,6 +209,16 @@ TASKS: dict[str, TaskSpec] = {
     # without the blade touching the hand
     "open": TaskSpec(
         reward=lambda s: r_open(s) + 1.0 * open_success(s).float(),
+        success=open_success,
+        reset=ResetConfig(p_rest_closed=0.6, p_rest_open=0.0, p_air=0.4),
+    ),
+    # open + a bonus for the less open handle swinging open (r_open_speed), for fine-tuning the open expert
+    # out of its air-start stall (finger or palm between nearly open handles). Weight 0.3: 0.5 on the
+    # close counterpart freed more stalls but doubled the drops.
+    # Result (ft from runs/balisong_ppo/ft/open, 30% air-stall starts, stopped at 90M): no gain. Stall poses
+    # 0.9% -> 1.5% success, fixed air starts 27.5% -> 24.3%; rest starts unchanged at 99.9%.
+    "open_speed": TaskSpec(
+        reward=lambda s: r_open(s) + 1.0 * open_success(s).float() + 0.3 * r_open_speed(s),
         success=open_success,
         reset=ResetConfig(p_rest_closed=0.6, p_rest_open=0.0, p_air=0.4),
     ),
@@ -198,6 +234,28 @@ TASKS: dict[str, TaskSpec] = {
         success=close_success,
         reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
         tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
+    ),
+    # close + a bonus for the more open handle swinging shut (r_close_speed), for fine-tuning the close expert
+    # out of its stall: a handle pinched in the thumb web with the rest of the knife hanging half-closed, a
+    # pose the policy holds forever because nothing pays until the hanging handle swings. Swinging it back
+    # and forth earns at most ~0.5 * 0.5 per step, well below the 1 per step for the knife closed.
+    # Result (300M steps from runs/balisong_ppo/close, 40% stall starts): stall poses 2.3% -> 13.8% success,
+    # but from real open-expert states 89.7% -> 87.5% success with drops 1.8% -> 4.4%.
+    "close_speed": TaskSpec(
+        reward=lambda s: 1.0 * close_success(s).float() + 0.5 * r_close_speed(s),
+        success=close_success,
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
+    ),
+    # close_speed with a smaller speed bonus and twice the drop penalty, fine-tuned from the close_speed expert:
+    # that one frees ~14% of stalls but drops the knife from real open starts more often (4.4% vs 1.8%).
+    # Result (stopped at 45M): worse, real open-expert states 85.6% success / 6.0% drops at 25M.
+    "close_safe": TaskSpec(
+        reward=lambda s: 1.0 * close_success(s).float() + 0.3 * r_close_speed(s),
+        success=close_success,
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
+        drop_penalty=40.0,
     ),
     # repeated full openings / closings (half-flips) without dropping the knife or touching the blade;
     # the reward comes from the tracker (progress shaping + per-half-flip bonus)
