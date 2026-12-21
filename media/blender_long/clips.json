@@ -1,0 +1,17 @@
+{
+ "model": "checkpoints/balisong/td_jepa_c_bc3/model",
+ "data": "datasets/balisong_c_v3/buffer",
+ "clips": {
+  "flip_long": {
+   "task": "flip",
+   "start": "rest_closed",
+   "success_rate": 0.83984375,
+   "rollout": 0,
+   "success_step": 78,
+   "frames": 1201,
+   "blade_on_hand_steps": 35,
+   "half_flips": 29,
+   "reward": 735.717041015625
+  }
+ }
+}
