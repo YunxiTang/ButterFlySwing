@@ -239,7 +239,9 @@ TASKS: dict[str, TaskSpec] = {
     # Result (300M from ppo_experts/open, finger phalanges only): new air starts 34.5% -> 39.7% success at 210M,
     # drops unchanged (15.6%); stuck episodes wedged 39% -> 7%, partly by moving the wedge onto the index
     # knuckle link (2% -> 14% of stalls), now counted as well. Continued 200M with the knuckle links counted
-    # (runs/balisong_ppo/ft2/open_wedge): 47.3% success, 15.5% drops, rest starts 99.9% -> new open expert.
+    # (runs/balisong_ppo/ft2/open_wedge): 47.3% success, 15.5% drops, rest starts 99.9%, but reopening from
+    # close-expert end states dropped 4.6% (was 2.3%). 100M more with half the starts there
+    # (runs/balisong_ppo/ft3/open_wedge): air 46.4% / 15.2%, reopening 95.3% / 3.5% -> new open expert.
     "open_wedge": TaskSpec(
         reward=lambda s: r_open(s) + 1.0 * open_success(s).float() - 0.5 * wedged(s),
         success=open_success,
