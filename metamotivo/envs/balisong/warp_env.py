@@ -73,11 +73,14 @@ class ResetConfig:
     rest_pos_noise: float = 0.01
     rest_yaw_noise: float = 0.3
     # air mode: knife origin (pivot) sampled in a box in the palm frame
-    # (palm frame: +x = palm normal, +z = towards the fingertips)
-    air_lo: tuple[float, float, float] = (0.04, -0.035, 0.00)
+    # (palm frame: +x = palm normal, +z = towards the fingertips; the closed knife rests at z = 0.15).
+    # Tightened from z 0..0.15, linvel std 0.3, angvel std 8 (dataset C v3 and earlier): a pivot over the
+    # wrist end of the palm (z < 0.06) or a fast tumble is a throw nothing can catch, not a knife in flight
+    # during a trick. On the old starts, that subset roughly halves the open expert's drops (32% -> 17%).
+    air_lo: tuple[float, float, float] = (0.04, -0.035, 0.06)
     air_hi: tuple[float, float, float] = (0.10, 0.035, 0.15)
-    air_linvel_std: float = 0.3
-    air_angvel_std: float = 8.0
+    air_linvel_std: float = 0.2
+    air_angvel_std: float = 4.0
     hinge_vel_std: float = 8.0
     # initial states with knife penetration deeper than this are resampled
     max_penetration: float = 0.002
