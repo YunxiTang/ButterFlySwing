@@ -1,36 +1,41 @@
 # Balisong PPO experts (dataset C)
 
 Per-trick PPO experts for the Sharpa hand + balisong env, trained with `scripts/balisong/train_ppo.py` in
-MuJoCo Warp. `open.pt` and `close.pt` are the exact checkpoints that generated dataset C (same files as
-`datasets/balisong_c/experts/`), from which `checkpoints/balisong/td_jepa_c_bc3` was trained.
+MuJoCo Warp. `open.pt` and `close.pt` are the exact checkpoints that generated dataset C v5 (same files as
+`datasets/balisong_c/experts/`). `checkpoints/balisong/td_jepa_c_bc3` was trained on dataset C v3, generated
+with the previous open expert (`open.pt` as of commit ae8b2f4) and the same close expert.
 
 | File | Task | Source run | Env steps | Used for dataset C |
 |------|------|------------|-----------|--------------------|
-| `open.pt`  | open  | `runs/balisong_ppo/ft/open` (fine-tuned from `runs/balisong_ppo/open`, 50% close-expert end states) | 300M | yes |
+| `open.pt`  | open_wedge | `runs/balisong_ppo/ft2/open_wedge`: the previous open expert (`runs/balisong_ppo/ft/open`) fine-tuned 300M steps on `open_wedge` (`runs/balisong_ppo/ft/open_wedge`), then 200M more with knuckle links counted in the wedge check | 300M + 300M + 200M | yes (v5) |
 | `close.pt` | close | `runs/balisong_ppo/close` (starts: open-expert end states, half synthetic partly-closed) | 1.0B | yes |
 | `flip.pt`  | flip  | `runs/balisong_ppo/flip` | 1.0B | no: 4% success |
 
 ## Results
 
-4096 episodes of 300 steps (3 s) per start set. Success excludes dropped episodes; "stall" is neither
-success nor drop.
+4096 episodes of 300 steps (3 s) per start set, deterministic actions. Success excludes dropped episodes;
+"stall" is neither success nor drop. Air starts use the tightened air reset of commit 5c8c4ac (knife closer
+to the palm, less spin); the previous open expert scored 27.5% / 31.9% dropped on the old, wider air starts.
 
 | Expert | Start set | Success | Dropped | Stall |
 |--------|-----------|---------|---------|-------|
-| open  | closed knife resting on the palm | 99.9% | 0.0% | 0.1% |
-| open  | knife thrown in the air above the hand | 27.5% | 31.9% | 40.6% |
+| open  | closed knife resting on the palm | 99.9% | 0.1% | 0.0% |
+| open  | knife thrown in the air above the hand | 47.3% | 15.5% | 37.3% |
+| open (previous expert) | knife thrown in the air above the hand | 34.5% | 15.2% | 50.3% |
 | close | real open-expert end states | 89.7% | 1.8% | 8.5% |
 | close | synthetic partly-closed states | 47.9% | 8.7% | 43.4% |
 | flip  | task reset (training, sampled actions) | 4.4% (0.46 half-flips / episode) | 9.2% | - |
 
 The stalls are stable grips the expert never leaves:
 
-- **Open, from air starts:** the knife is caught nearly open (one handle ~155 deg, the other ~120 deg)
-  with a finger, usually the index proximal phalanx, or the palm between the handles.
+- **Open, from air starts:** the knife is caught nearly open (one handle ~155 deg, the other ~120-130 deg)
+  with a finger, usually the index proximal phalanx, or the palm between the handles. The `open_wedge`
+  fine-tune penalises a finger link touching both handles there; that cut the wedged stalls of the previous
+  expert (39%) to ~12% and raised air-start success from 34.5% to 47.3%.
 - **Close:** one handle is pinched in the thumb-index web while the rest of the knife hangs half-closed.
 
 The handle-speed fine-tunes in `metamotivo/envs/balisong/tasks.py` (`close_speed`, `close_safe`,
-`open_speed`) did not beat these experts; their outcomes are recorded there.
+`open_speed`) did not beat these experts; their outcomes are recorded there, as is `open_wedge`'s.
 
 ## Use
 

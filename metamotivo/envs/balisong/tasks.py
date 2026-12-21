@@ -199,6 +199,16 @@ def r_open_speed(s: State, vmax: float = 8.0) -> torch.Tensor:
     return held(s) * (opening / vmax).clamp(max=1.0) * not_open.float()
 
 
+def wedged(s: State) -> torch.Tensor:
+    """A finger link touching both handles while the knife is mostly but not fully open (the more open handle
+    past 90 deg, the less open one short of open_success): the open expert's air-start stall, a finger
+    between two nearly open handles. Closed or open knives are not counted (gripping a closed knife or
+    resting a finger between open handles is fine)."""
+    h = s["hinge"]
+    stage = (h.max(-1).values > 0.5 * math.pi) & (h.min(-1).values < 0.9 * math.pi)
+    return s["finger_wedge"] * stage.float()
+
+
 def flip_success(s: State) -> torch.Tensor:
     """At least two clean knife half-flips (e.g. a full opening, then a full closing) in the episode so far."""
     return s["half_flips"] >= 2
@@ -221,6 +231,19 @@ TASKS: dict[str, TaskSpec] = {
         reward=lambda s: r_open(s) + 1.0 * open_success(s).float() + 0.3 * r_open_speed(s),
         success=open_success,
         reset=ResetConfig(p_rest_closed=0.6, p_rest_open=0.0, p_air=0.4),
+    ),
+    # open - a penalty per step in which a finger is wedged between two nearly open handles (wedged), for
+    # fine-tuning the open expert out of its air-start stall: in 40% of those stalls a finger link touches both
+    # handles (vs 7% of successes) and r_open still pays ~0.7 per step there. The penalty drops that to ~0.2,
+    # still above the -0.2 hold-term loss of a drop, so freeing the finger must not cost the knife.
+    # Result (300M from ppo_experts/open, finger phalanges only): new air starts 34.5% -> 39.7% success at 210M,
+    # drops unchanged (15.6%); stuck episodes wedged 39% -> 7%, partly by moving the wedge onto the index
+    # knuckle link (2% -> 14% of stalls), now counted as well. Continued 200M with the knuckle links counted
+    # (runs/balisong_ppo/ft2/open_wedge): 47.3% success, 15.5% drops, rest starts 99.9% -> new open expert.
+    "open_wedge": TaskSpec(
+        reward=lambda s: r_open(s) + 1.0 * open_success(s).float() - 0.5 * wedged(s),
+        success=open_success,
+        reset=ResetConfig(p_rest_closed=0.4, p_rest_open=0.0, p_air=0.6),
     ),
     # basic closing: from an open (or partly open) knife held in the hand to both handles shut around the
     # blade, knife still in hand, blade off the hand. Train with --start_bank (end states of the open

@@ -245,6 +245,18 @@ class BalisongWarpEnv:
         is_blade, is_hand = blade_and_hand_geoms(mjm)
         self.blade_geom = torch.as_tensor(is_blade, device=dev)
         self.hand_geom = torch.as_tensor(is_hand, device=dev)
+        # per-geom finger-link index (knuckle links and proximal / middle / distal phalanges, not the palm or
+        # metacarpals) and handle index (0 bite, 1 safe), -1 elsewhere, for the finger-wedge check. The knuckle
+        # links (_MCP_VL) count too: penalised on the phalanges only, the open expert slid its wedge onto them.
+        finger_names = ("_MCP_VL", "_PP", "_MP", "_DP")
+        fingers = [b for b in range(mjm.nbody) if is_hand[mjm.geom_bodyid == b].any() and mjm.body(b).name.endswith(finger_names)]
+        handles = [mjm.body(KNIFE_PREFIX + n).id for n in ("bite_handle", "safe_handle")]
+        gb = mjm.geom_bodyid
+        finger_idx = np.array([fingers.index(gb[g]) if (gb[g] in fingers and is_hand[g]) else -1 for g in range(mjm.ngeom)])
+        handle_idx = np.array([handles.index(gb[g]) if (gb[g] in handles and is_knife[g]) else -1 for g in range(mjm.ngeom)])
+        self.n_finger_links = len(fingers)
+        self.geom_finger = torch.as_tensor(finger_idx, device=dev, dtype=torch.long)
+        self.geom_handle = torch.as_tensor(handle_idx, device=dev, dtype=torch.long)
 
     def _compute_rest_poses(self, mjm: mujoco.MjModel) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
         """Knife poses (in the palm frame) for the 'rest' resets, from known-good world placements."""
@@ -429,6 +441,23 @@ class BalisongWarpEnv:
         cut &= self.contact_dist[:n] < 0
         return out.index_add_(0, self.contact_world[:n].long(), cut.float())
 
+    def finger_wedge(self) -> torch.Tensor:
+        """(N,) 1 where one finger link touches both handles at once (e.g. the index finger wedged between
+        two nearly open handles, the open expert's main air-start stall)."""
+        nf = self.n_finger_links
+        touch = torch.zeros(self.num_envs * nf * 2, device=self.device)
+        n = int(self.nacon[0].item())
+        if n == 0 or nf == 0:
+            return touch[: self.num_envs]
+        g = self.contact_geom[:n].long()
+        w = self.contact_world[:n].long()
+        near = self.contact_dist[:n] < 1e-3
+        for a, b in ((0, 1), (1, 0)):
+            h, f = self.geom_handle[g[:, a]], self.geom_finger[g[:, b]]
+            ok = near & (h >= 0) & (f >= 0)
+            touch[(w * nf + f.clamp(min=0)) * 2 + h.clamp(min=0)] += ok.float()
+        return (touch.view(self.num_envs, nf, 2) > 0).all(-1).any(-1).float()
+
     # ----------------------------------------------------------------------------- step / observe
 
     def physics(self) -> torch.Tensor:
@@ -460,6 +489,7 @@ class BalisongWarpEnv:
             "hinge": hinge,
             "hinge_vel": hinge_vel,
             "blade_contact": self.blade_contacts(),
+            "finger_wedge": self.finger_wedge(),
         }
 
     def observe(self) -> torch.Tensor:
