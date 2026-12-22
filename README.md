@@ -21,10 +21,10 @@ How it works:
 | Open | closed knife at rest | 99.4% | 99.6% | `open` | |
 | Catch and open | knife in the air, handles at random angles | 35.7% | 46.4% | `open` | |
 | Close | open knife in the hand | 88.8% | 89.7% | `close` | |
-| Repeated flips (at least 2 half-flips in 3 s) | closed knife at rest | 94.8% | 4.4% [1] | `flip` | [12 s of flips](media/blender_long/studio/flip_long.mp4) |
+| Repeated flips (at least 2 half-flips in 3 s) | closed knife at rest | 94.8% | 4.4% [1] | `flip` | [12 s of flips](media/blender_long/studio/flip_long_small.mp4) |
 | Reverse open (the knife rolls the other way) | closed knife at rest | not trained yet | 99.1% | `open_rev` | [slow motion](media/blender_rev/open_rev.mp4) |
 | Reverse close | open knife in the hand, after a reverse open | not trained yet | 97.3% | `close_rev` | [slow motion](media/blender_rev/close_rev.mp4) |
-| Continuous reverse flips (at least 2 half-flips in 3 s) | closed knife at rest | not trained yet | 90.4% [2] | `open_rev_chain` + `close_rev` | [6 s of flips](media/blender_rev/flip_rev.mp4) |
+| Continuous reverse flips (at least 2 half-flips in 3 s) | closed knife at rest | not trained yet | 90.4% [2] | `open_rev_chain` + `close_rev` | [6 s of flips](media/blender_rev/flip_rev_small.mp4) |
 
 Success rates are from 1024 or more simulated episodes of 3 s, and a dropped knife does not count as a success.
 

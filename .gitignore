@@ -10,3 +10,7 @@ third_party/
 runs/
 datasets/
 *.egg-info/
+
+# full-size videos; the *_small.mp4 copies are tracked
+media/blender_long/studio/flip_long.mp4
+media/blender_rev/flip_rev.mp4
