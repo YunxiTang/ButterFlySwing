@@ -25,6 +25,7 @@ How it works:
 | Reverse open (the knife rolls the other way) | closed knife at rest | not trained yet | 99.1% | `open_rev` | [slow motion](media/blender_rev/open_rev.mp4) |
 | Reverse close | open knife in the hand, after a reverse open | not trained yet | 97.3% | `close_rev` | [slow motion](media/blender_rev/close_rev.mp4) |
 | Continuous reverse flips (at least 2 half-flips in 3 s) | closed knife at rest | not trained yet | 90.4% [2] | `open_rev_chain` + `close_rev` | [6 s of flips](media/blender_rev/flip_rev_small.mp4) |
+| Rollover (the open knife spins about its long axis in the fingers, at least one full turn) | open knife in the hand | not trained yet | 98.5% [3] | `rollover` | [half speed](media/blender_rev/rollover.mp4) |
 
 Success rates are from 1024 or more simulated episodes of 3 s, and a dropped knife does not count as a success.
 
@@ -32,9 +33,9 @@ Success rates are from 1024 or more simulated episodes of 3 s, and a dropped kni
 
 [2] Two experts handing over to each other ([chain_experts.py](scripts/balisong/chain_experts.py)). Over 6 s they average 7.0 half-flips and drop the knife in 15.5% of episodes; the usual pair averages 9.6 and drops it in 14.5%.
 
-The reverse videos show earlier versions of the experts, each the best of 1024 rollouts. The reverse experts' checkpoints are not in the repo yet.
+[3] After 315 million training steps, taking over from either opening expert. The typical 3 s episode has nine full turns, and 0.3% of episodes end in a drop.
 
-In training: rollover (the open knife spins about its long axis in the fingers).
+The reverse and rollover videos show earlier versions of the experts, each the best of 1024 rollouts. The checkpoints of these experts are not in the repo yet.
 
 ## Installation
 
@@ -95,7 +96,7 @@ The closing expert must start from open grips, so training it and generating dat
 | [metamotivo/evaluations/balisong.py](metamotivo/evaluations/balisong.py) | zero-shot evaluation and trick rewards |
 | [scripts/balisong](scripts/balisong) | expert training, data generation, playback, Blender rendering, world-model experiments |
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
-| [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | open, close and flip experts (the reverse experts are not included yet) |
+| [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | open, close and flip experts (the reverse and rollover experts are not included yet) |
 | [paper](paper) | paper draft |
 
 ## Limitations

@@ -8,6 +8,8 @@ zero-shot agent.)
         --clip open_rev --out_dir media/blender_rev
     MUJOCO_GL=egl python -m scripts.balisong.export_expert --checkpoint runs/.../checkpoint_latest.pt \
         --clip close_rev --out_dir media/blender_rev --start_bank datasets/balisong_starts/open_rev_expert_partclosed.pt
+    MUJOCO_GL=egl python -m scripts.balisong.export_expert --checkpoint runs/.../checkpoint_latest.pt \
+        --clip rollover --out_dir media/blender_rev --start_bank datasets/balisong_starts/rollover.pt --min_turns 2
 """
 
 import dataclasses
@@ -33,6 +35,7 @@ class Args:
     num_rollouts: int = 1024
     episode_steps: int = 300
     tail_steps: int = 80  # keep this many steps after the first success
+    min_turns: int = 1  # rollover only: success needs this many completed full turns
     device: str = "cuda:0"
     seed: int = 3
 
@@ -59,13 +62,17 @@ def main(a: Args) -> None:
         pos, rot, _, _, hinge, _ = env.knife_in_palm()
         rf.on_reset(None, {"pos": pos, "rot": rot, "hinge": hinge})
         fully_open = (hinge > 0.95 * np.pi).all(-1)  # show a clip that starts from an open knife
-    qpos, ok, cut = [env.qpos.cpu().numpy()], [], []
+    qpos, ok, cut, net = [env.qpos.cpu().numpy()], [], [], []
     alive = torch.ones(N, dtype=torch.bool, device=a.device)
     for _ in range(T):
         obs, term, trunc, inf = env.step(ac.act(rf.policy_obs(obs), True))
         qpos.append(inf["final_physics"][:, : env.mj_model.nq].cpu().numpy())
         alive &= ~(term | trunc)
-        ok.append(task.success(inf["state"]) & alive)
+        good_now = task.success(inf["state"]) & alive
+        if "turns" in inf["state"]:
+            good_now &= inf["state"]["turns"] >= a.min_turns
+            net.append(torch.rad2deg(inf["state"]["net_turn"]))
+        ok.append(good_now)
         cut.append((inf["state"]["blade_contact"] > 0) & alive)
     ok, cut, qpos = torch.stack(ok), torch.stack(cut), np.stack(qpos)
     ever = ok.any(0)
@@ -95,6 +102,9 @@ def main(a: Args) -> None:
          "blade_on_hand_step_fraction": cut.float().mean().item(),
          "blade_free_and_success": (good & (cut.sum(0) == 0)).float().mean().item(),
          "rollout": best, "clip_success_step": int(first[best]), "clip_blade_on_hand_steps": int(n_cut[best]), "frames": len(traj)}
+    if net:
+        s |= {"min_turns": a.min_turns, "clip_net_turn_deg": net[stop - 1][best].item(),
+              "net_turn_deg_not_dropped_p10_50_90": net[-1][alive].quantile(q).tolist()}
     (out / f"{a.clip}.json").write_text(json.dumps(s, indent=1))
     print(json.dumps(s, indent=1), flush=True)
 
