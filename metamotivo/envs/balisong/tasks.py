@@ -34,7 +34,7 @@ class TaskSpec:
     # one-off penalty when the knife is dropped (episode terminates); without it, once penalties make the
     # expected future reward negative, dropping the knife early becomes the best way to end the episode
     drop_penalty: float = 20.0
-    tracker: Callable[[], "KnifeFlipTracker | PotentialShaping"] | None = None  # per-env memory, see KnifeFlipTracker
+    tracker: Callable[[], "KnifeFlipTracker | PotentialShaping | DirectedOpening"] | None = None  # per-env memory, see KnifeFlipTracker
 
     @property
     def extra_obs_dim(self) -> int:
@@ -209,6 +209,178 @@ def wedged(s: State) -> torch.Tensor:
     return s["finger_wedge"] * stage.float()
 
 
+class DirectedOpening:
+    """Opening that only pays if the knife rolls the requested way round the palm's finger axis (palm z).
+
+    The plain "open" reward does not mention direction and every expert trained on it rolls the knife the same
+    way (median +187 deg on the first opening, +140 deg on later ones; never negative). sign = -1 asks for the
+    mirror image. Memory: the signed roll away from the closed rest pose, frozen the first time both handles are
+    open, so opening the usual way and turning the open knife back afterwards does not count.
+      * shaping on the roll up to `full` (paid once, charged back if undone)
+      * per step, scaled by how much of `need` was rolled the right way: r_open, and r_open_speed for the less open
+        handle swinging open
+      * `success_bonus` per step while successfully open after rolling the right way
+    Tried before, both 0% success from the closed rest start:
+      * r_open per step + 1 on success, no speed term (runs/balisong_ppo/open_rev, 283M steps): rolled the knife
+        over, then pried the handles to ~80 deg and held them there.
+      * r_open as one-off progress shaping + 2 on success, with part-done starts (rev3, 194M, and rev4, 136M steps):
+        held the closed knife still; waiting costs nothing and trying risks a drop.
+    Meant for episodes starting from a closed knife; adds s["dir_ok"] and s["roll"] (rad, positive = requested way).
+    """
+
+    feature_dim = 2  # roll / pi, opened yet (+-1)
+
+    def __init__(self, sign: float, need: float = math.radians(60.0), full: float = math.radians(120.0), weight: float = 5.0,
+                 speed_weight: float = 0.5, success_bonus: float = 2.0, from_start: bool = False):
+        """from_start: count the roll from wherever the knife starts instead of from the closed rest pose, and ask for
+        proportionally less of it if the handles are already part-open (for the grips the reverse closer leaves)."""
+        self.sign, self.need, self.full, self.weight, self.from_start = sign, need, full, weight, from_start
+        self.speed_weight, self.success_bonus = speed_weight, success_bonus
+        self.R = self.roll = self.opened = self.phi = self.scale = None
+
+    def _start_roll(self, rot: torch.Tensor) -> torch.Tensor:
+        """Roll already done at the start: angle of the blade normal from where it points in the closed rest pose
+        (out of the palm, +x). ~0 for rest starts, > 0 for the part-rolled ones of make_roll_bank.py."""
+        if self.from_start:
+            return torch.zeros(len(rot), device=rot.device)
+        return self.sign * torch.atan2(rot[:, 1, 2], rot[:, 0, 2])
+
+    def _start_scale(self, s: State) -> torch.Tensor:
+        """Share of `need` and `full` asked for in an episode that starts in s."""
+        if self.from_start:
+            return (1 - s["hinge"].mean(-1) / math.pi).clamp(0.05, 1)
+        return torch.ones(len(s["hinge"]), device=s["hinge"].device)
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        scale = self._start_scale(s)
+        self.scale = scale if self.scale is None or mask is None else torch.where(mask, scale, self.scale)
+        if self.R is None or mask is None:
+            self.R = s["rot"].clone()
+            self.roll = self._start_roll(self.R)
+            self.opened = torch.zeros(len(self.R), dtype=torch.bool, device=self.R.device)
+        else:
+            self.R[mask], self.roll[mask], self.opened[mask] = s["rot"][mask], self._start_roll(s["rot"][mask]), False
+        phi = self._phi()
+        self.phi = phi if self.phi is None or mask is None else torch.where(mask, phi, self.phi)
+
+    def _gate(self) -> torch.Tensor:
+        return (self.roll / (self.need * self.scale)).clamp(0, 1)
+
+    def _phi(self) -> torch.Tensor:
+        return self.weight * (self.roll / (self.full * self.scale)).clamp(-1, 1)
+
+    def _turn(self, s: State, done: torch.Tensor) -> None:
+        """Add this step's turn to the roll, unless the trick was finished before; then note whether it is now."""
+        d = s["rot"] @ self.R.transpose(-1, -2)  # turn of this step, in the palm frame
+        dz = torch.atan2(d[:, 1, 0] - d[:, 0, 1], d.diagonal(dim1=-2, dim2=-1).sum(-1) - 1)  # ~ rotation about z
+        self.roll = self.roll + self.sign * dz * (~self.opened).float()
+        self.R = s["rot"].clone()
+        self.opened = self.opened | done
+
+    def __call__(self, s: State) -> torch.Tensor:
+        self._turn(s, (s["hinge"] > 0.9 * math.pi).all(-1))
+        s["roll"], s["dir_ok"] = self.roll.clone(), self.roll >= self.need * self.scale
+        phi, old = self._phi(), self.phi
+        self.phi = phi
+        return (phi - old + self._gate() * (r_open(s) + self.speed_weight * r_open_speed(s))
+                + self.success_bonus * (open_success(s) & s["dir_ok"]).float())
+
+    def features(self) -> torch.Tensor:
+        return torch.stack([self.roll / math.pi, self.opened.float() * 2 - 1], -1)
+
+
+class DirectedClosing(DirectedOpening):
+    """Closing that only pays if the knife rolls the requested way round the palm's finger axis (palm z).
+
+    The usual close expert rolls the knife by -61 deg (median, 99% negative), back from the usual opening's +187.
+    sign = +1 asks for the reverse closing, which undoes the reverse opening (-183). The roll counts from the start of
+    the episode and freezes the first time the knife is closed. A knife that starts partly closed needs
+    proportionally less of it: `need` and `full` are scaled by how open the handles are at the start.
+      * progress shaping (paid once, charged back if undone) on the roll, and on r_close_both scaled by how much of
+        `need` was rolled the right way. Closedness is not paid per step: that was farmed by clamping the knife
+        half-closed in a fist (see "close")
+      * per step: r_close_speed, scaled the same way, and `success_bonus` while closed after rolling the right way
+    """
+
+    feature_dim = 3  # roll / pi, closed yet (+-1), roll needed / pi
+
+    def __init__(self, sign: float, need: float = math.radians(30.0), full: float = math.radians(60.0), weight: float = 5.0,
+                 close_weight: float = 10.0, speed_weight: float = 0.5, success_bonus: float = 2.0):
+        super().__init__(sign, need, full, weight, speed_weight, success_bonus)
+        self.close_weight = close_weight
+
+    def _start_roll(self, rot: torch.Tensor) -> torch.Tensor:
+        return torch.zeros(len(rot), device=rot.device)
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        self.state = s  # _phi also needs the hinge angles
+        super().reset(mask, s)
+
+    def _start_scale(self, s: State) -> torch.Tensor:
+        return (s["hinge"].mean(-1) / math.pi).clamp(0.05, 1)
+
+    def _phi(self) -> torch.Tensor:
+        return (self.weight * (self.roll / (self.full * self.scale)).clamp(-1, 1)
+                + self.close_weight * self._gate() * r_close_both(self.state))
+
+    def __call__(self, s: State) -> torch.Tensor:
+        self._turn(s, (s["hinge"] < CLOSED_ANGLE).all(-1))
+        s["roll"], s["dir_ok"] = self.roll.clone(), self.roll >= self.need * self.scale
+        self.state = s
+        phi, old = self._phi(), self.phi
+        self.phi = phi
+        return (phi - old + self._gate() * self.speed_weight * r_close_speed(s)
+                + self.success_bonus * (close_success(s) & s["dir_ok"]).float())
+
+    def features(self) -> torch.Tensor:
+        return torch.cat([super().features(), (self.need * self.scale / math.pi)[:, None]], -1)
+
+
+class RolloverTracker:
+    """Rollover: the open knife spins about its long (blade) axis in the fingers.
+
+    Memory: the net turn about the knife's x axis relative to the palm, counted only while both handles are open past
+    `min_open` and the knife is near the palm, and the furthest net turn so far. Either direction is fine.
+      * progress is paid only for new ground: a net turn further than ever before in the episode, `weight` per full
+        turn, so rocking the knife back and forth earns nothing (r_rollover, a reward on spin speed, would pay for it)
+      * a bonus per completed full turn, paid once the knife is open, held and off the blade
+    Adds s["turns"] (completed turns, bonus paid) and s["net_turn"] (rad).
+    """
+
+    feature_dim = 4  # sin / cos of the net turn, net turn (full turns / 3), how far behind the furthest it is
+
+    def __init__(self, weight: float = 20.0, turn_bonus: float = 10.0, min_open: float = math.radians(120.0)):
+        self.weight, self.turn_bonus, self.min_open = weight, turn_bonus, min_open
+        self.R = self.net = self.far = self.turns = None
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        if self.R is None or mask is None:
+            self.R = s["rot"].clone()
+            self.net, self.far, self.turns = (torch.zeros(len(self.R), device=self.R.device) for _ in range(3))
+        else:
+            self.R[mask] = s["rot"][mask]
+            self.net[mask], self.far[mask], self.turns[mask] = 0, 0, 0
+
+    def __call__(self, s: State) -> torch.Tensor:
+        d = self.R.transpose(-1, -2) @ s["rot"]  # turn of this step, in the knife frame
+        dx = torch.atan2(d[:, 2, 1] - d[:, 1, 2], d.diagonal(dim1=-2, dim2=-1).sum(-1) - 1)  # ~ rotation about x
+        self.R = s["rot"].clone()
+        on = (s["hinge"].min(-1).values > self.min_open) & (held(s) > 0.5)
+        self.net = self.net + dx * on.float()
+        far = torch.maximum(self.far, self.net.abs())
+        r = self.weight * (far - self.far) / (2 * math.pi)
+        self.far = far
+        due = (far >= 2 * math.pi * (self.turns + 1)) & open_success(s)
+        self.turns = self.turns + due.float()
+        s["turns"], s["net_turn"] = self.turns.clone(), self.net.clone()
+        return r + self.turn_bonus * due.float()
+
+    def features(self) -> torch.Tensor:
+        t = self.net / (2 * math.pi)
+        return torch.stack([torch.sin(self.net), torch.cos(self.net), (t / 3).clamp(-2, 2),
+                            ((self.far - self.net.abs()) / math.pi).clamp(0, 2)], -1)
+
+
 def flip_success(s: State) -> torch.Tensor:
     """At least two clean knife half-flips (e.g. a full opening, then a full closing) in the episode so far."""
     return s["half_flips"] >= 2
@@ -221,6 +393,23 @@ TASKS: dict[str, TaskSpec] = {
         reward=lambda s: r_open(s) + 1.0 * open_success(s).float(),
         success=open_success,
         reset=ResetConfig(p_rest_closed=0.6, p_rest_open=0.0, p_air=0.4),
+    ),
+    # opening with the knife rolling the other way round the finger axis than the "open" expert does. From closed
+    # rest starts only: for a knife starting in the air with random hinges the direction means little.
+    "open_rev": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: open_success(s) & s["dir_ok"],
+        reset=ResetConfig(p_rest_closed=1.0, p_rest_open=0.0, p_air=0.0),
+        tracker=lambda: DirectedOpening(sign=-1.0),
+    ),
+    # open_rev that also reopens a knife the reverse closer has just closed, for continuous reverse flips. That knife
+    # lies across the palm, rolled ~133 deg from the rest pose; the open_rev expert never reopened it (0 of 1024
+    # chains). Fine-tune from open_rev with --start_bank datasets/balisong_starts/close_rev_expert_partopen.pt.
+    "open_rev_chain": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: open_success(s) & s["dir_ok"],
+        reset=ResetConfig(p_rest_closed=1.0, p_rest_open=0.0, p_air=0.0),
+        tracker=lambda: DirectedOpening(sign=-1.0, from_start=True),
     ),
     # open + a bonus for the less open handle swinging open (r_open_speed), for fine-tuning the open expert
     # out of its air-start stall (finger or palm between nearly open handles). Weight 0.3: 0.5 on the
@@ -260,6 +449,15 @@ TASKS: dict[str, TaskSpec] = {
         reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
         tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
     ),
+    # closing with the knife rolling the other way round the finger axis than the "close" expert does. Train from the
+    # reverse opener's open grips (--start_bank datasets/balisong_starts/open_rev_expert_partclosed.pt,
+    # --start_bank_frac 1.0); they differ from the usual ones (the "close" expert drops 71% of them).
+    "close_rev": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: close_success(s) & s["dir_ok"],
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=lambda: DirectedClosing(sign=1.0),
+    ),
     # close + a bonus for the more open handle swinging shut (r_close_speed), for fine-tuning the close expert
     # out of its stall: a handle pinched in the thumb web with the rest of the knife hanging half-closed, a
     # pose the policy holds forever because nothing pays until the hanging handle swings. Swinging it back
@@ -281,6 +479,16 @@ TASKS: dict[str, TaskSpec] = {
         reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
         tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
         drop_penalty=40.0,
+    ),
+    # the open knife spinning about its long axis in the fingers: at least one full net turn, ending open and held with
+    # the blade off the hand. Train from the open grips of both openers and lifted, spinning copies of them
+    # (scripts/balisong/make_spin_bank.py, --start_bank_frac 1.0).
+    "rollover": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: (s["turns"] >= 1) & open_success(s),
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=RolloverTracker,
+        drop_penalty=10.0,
     ),
     # repeated full openings / closings (half-flips) without dropping the knife or touching the blade;
     # the reward comes from the tracker (progress shaping + per-half-flip bonus)

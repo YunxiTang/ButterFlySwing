@@ -1,0 +1,24 @@
+{
+ "checkpoint": "runs/balisong_ppo/rev5/open_rev/checkpoint_210M.pt",
+ "env_steps": 209715200,
+ "task": "open_rev",
+ "rollouts": 1024,
+ "reached_success": 0.9306640625,
+ "reached_and_not_dropped": 0.9287109375,
+ "success_step_p10_50_90": [
+  59.0,
+  72.0,
+  95.0
+ ],
+ "blade_on_hand_steps_p10_50_90": [
+  8.0,
+  37.0,
+  105.0
+ ],
+ "blade_on_hand_step_fraction": 0.16274414956569672,
+ "blade_free_and_success": 0.0009765625,
+ "rollout": 877,
+ "clip_success_step": 68,
+ "clip_blade_on_hand_steps": 0,
+ "frames": 150
+}

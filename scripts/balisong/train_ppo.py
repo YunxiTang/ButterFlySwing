@@ -53,7 +53,8 @@ class Args:
     seed: int = 0
     # warm start from another checkpoint (e.g. flip from open): copies the networks and the observation
     # normalizer for the env-observation inputs only; weights for task-memory inputs start at zero (the
-    # source's task memory may mean something else); exploration noise starts fresh
+    # source's task memory may mean something else) unless the checkpoint's task has the same kind of memory; exploration noise
+    # starts fresh
     init_from: str | None = None
     # initial states from a file (qpos / qvel / act, e.g. scripts/balisong/make_start_bank.py) replacing
     # this fraction of the env's state bank; the rest stays the task's reset mixture
@@ -118,13 +119,15 @@ class ActorCritic(nn.Module):
 
 
 @torch.no_grad()
-def warm_start(ac: ActorCritic, src: dict[str, torch.Tensor]) -> None:
+def warm_start(ac: ActorCritic, src: dict[str, torch.Tensor], same_task: bool = False) -> None:
     own = ac.state_dict()
     for k, v in src.items():
         if k == "log_std" or k not in own:
             continue
         t = own[k]
-        if k.startswith("obs_norm") and t.dim() == 1:  # mean / var of the task-memory inputs keep 0 / 1
+        if same_task and t.shape == v.shape:
+            t.copy_(v)
+        elif k.startswith("obs_norm") and t.dim() == 1:  # mean / var of the task-memory inputs keep 0 / 1
             t[:OBS_DIM] = v[:OBS_DIM]
         elif k in ("actor.0.weight", "critic.0.weight"):  # first layer: zero weights for task-memory inputs
             t.zero_()
@@ -133,6 +136,12 @@ def warm_start(ac: ActorCritic, src: dict[str, torch.Tensor]) -> None:
             t.copy_(v)
         else:
             raise ValueError(f"cannot warm start {k}: {tuple(v.shape)} -> {tuple(t.shape)}")
+
+
+def same_memory(a: str | None, b: str) -> bool:
+    """Whether two tasks feed the policy the same task-memory inputs."""
+    kinds = [type(TASKS[t].tracker()) if TASKS[t].tracker else None for t in (a, b) if t in TASKS]
+    return a == b or (len(kinds) == 2 and kinds[0] is kinds[1])
 
 
 def load_start_bank(env: BalisongWarpEnv, path: str, frac: float, seed: int) -> None:
@@ -169,7 +178,8 @@ def main(args: Args) -> None:
 
     ac = ActorCritic(obs_dim, N_HAND, P).to(dev)
     if args.init_from:
-        warm_start(ac, torch.load(args.init_from, map_location=dev, weights_only=False)["model"])
+        ck = torch.load(args.init_from, map_location=dev, weights_only=False)
+        warm_start(ac, ck["model"], same_task=same_memory(ck.get("task"), args.task))
         print(f"warm start from {args.init_from}", flush=True)
     opt = torch.optim.Adam(ac.parameters(), lr=P.lr)
     lr = P.lr

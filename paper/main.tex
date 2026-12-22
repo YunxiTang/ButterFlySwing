@@ -1,0 +1,415 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figs/}}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\pct}{\,\%}
+
+\begin{document}
+
+\title{Zero-Shot Butterfly-Knife Manipulation with a Dexterous Robot Hand in Simulation}
+
+\author{\IEEEauthorblockN{Yunxi Tang}
+\IEEEauthorblockA{\textit{The Chinese University of Hong Kong} \\
+Hong Kong SAR, China \\
+tangyunxi000@gmail.com}}
+
+\maketitle
+
+\begin{abstract}
+Flipping a butterfly knife (balisong) requires a hand to swing, release and re-catch an articulated object whose two handles are not actuated, while keeping the fingers away from the blade. We study this problem in simulation with a 22-joint Sharpa Wave hand on a six-axis floating base and a knife with two free hinges. We train one reinforcement-learning expert to open the knife and one to close it, chain them to collect 5.9 million transitions, and train a single TD-JEPA agent on this data without task rewards. At test time a trick is specified only by a reward function, from which the agent infers its latent task vector by least squares. From a knife resting in the hand, the agent opens it in 99.4\pct{} of episodes and completes at least one full open--close cycle in 94.8\pct{}. An expert trained directly on the flipping reward for one billion steps succeeds in 4.4\pct{}. Behaviour-cloning regularisation is essential: without it, the agent fails at every trick. Catching a thrown knife remains hard, at 35.7\pct{}. All tricks in this data turn the knife the same way, but two further experts learn to open and close it in reverse, in 99.1\pct{} and 97.3\pct{} of episodes, and chain into continuous reverse flips. We also fit a world model that predicts the knife to within 4\,mm over 16 steps on expert data. A tracking policy trained by backpropagation through it nevertheless fails in the simulator, where the model is inaccurate in the states that the policy itself reaches. Refitting the model on the policy's own rollouts improves its predictions but does not make the policy succeed.
+\end{abstract}
+
+\begin{IEEEkeywords}
+dexterous manipulation, zero-shot reinforcement learning, articulated objects, world models
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+A butterfly knife, or balisong, has a blade and two handles, each joined to the blade by its own hinge. Opening it with one hand means swinging one handle around the fingers, letting go, and catching it again, all within a few tenths of a second. The hand never drives the hinges directly. It can only move them through contact and inertia, and it must do so without touching the sharp part of the blade.
+
+This makes the balisong a demanding test for dexterous manipulation. Prior work has shown reorientation of rigid objects~\cite{andrychowicz2020dexterous,chen2023visual,handa2023dextreme,qi2022rma}, a Rubik's cube~\cite{akkaya2019rubik} and pen spinning~\cite{wang2024pens}. The balisong adds passive internal joints, repeated release and re-grasp, and a region of the object that must not be touched.
+
+It also suits the question of whether one agent can learn many tricks. Holding, opening, closing and flipping share the same dynamics but have different goals. Zero-shot reinforcement learning (RL)~\cite{touati2021fb,touati2023zeroshot} addresses this setting: an agent is trained once on data without rewards, and is then given a new reward function and must act well without further training. Such methods have been shown for whole-body humanoid control~\cite{tirinzoni2025motivo}. We ask whether they carry over to fast, contact-rich hand--object interaction.
+
+Our contributions are:
+\begin{itemize}
+\item a GPU-parallel simulation of a dexterous hand and an articulated balisong, with hold, open, close and flip tasks that account for drops and blade contact (Sec.~\ref{sec:sim});
+\item a data pipeline that chains an opening and a closing expert into repeated flips (Sec.~\ref{sec:data});
+\item a zero-shot agent, based on TD-JEPA~\cite{bagatella2025td}, that performs all four tasks from reward functions alone, with ablations of its regularisation and training data (Sec.~\ref{sec:method} and~\ref{sec:exp});
+\item experts that open and close the knife in the opposite direction and chain into continuous flips, and an account of which rewards and start states made this learnable (Sec.~\ref{sec:reverse});
+\item a study of how predictable the knife is, both for the simulator itself and for a learned world model (Sec.~\ref{sec:wm}).
+\end{itemize}
+
+All results are in simulation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{teaser.jpg}
+\caption{The simulated Sharpa Wave hand during a zero-shot flip. The hand has 22 finger joints and a six-axis floating base. The knife's two hinges are passive.}
+\label{fig:teaser}
+\end{figure}
+
+\section{Related Work}
+
+\textbf{Dexterous in-hand manipulation.} RL in simulation has produced policies for object reorientation~\cite{andrychowicz2020dexterous,chen2023visual,handa2023dextreme}, continuous rotation~\cite{qi2022rma} and pen spinning~\cite{wang2024pens}. Most of these policies are trained for a single task with a dedicated reward. We use per-trick RL only to generate data, and then train one agent for all tricks.
+
+\textbf{Zero-shot RL.} Forward--backward representations~\cite{touati2021fb} and related successor-feature methods~\cite{touati2023zeroshot} learn a family of policies $\pi_z$ and a mapping from rewards to the latent $z$. Meta Motivo~\cite{tirinzoni2025motivo} applied this idea to humanoid control. TD-JEPA~\cite{bagatella2025td} learns the representation by predicting future latent features with temporal-difference learning. We build on its public implementation.
+
+\textbf{Learning through a world model.} Policies can be trained by backpropagating through learned latent dynamics~\cite{hafner2020dreamer} or a differentiable simulator~\cite{xu2022shac}. SuperMimic~\cite{supermimic2026} applies the idea to motion tracking~\cite{peng2018deepmimic} on a humanoid, using short rollouts of a learned model. Section~\ref{sec:wm} examines whether the balisong is predictable enough for this approach.
+
+\section{Simulation and Tasks}
+\label{sec:sim}
+
+\textbf{Hand.} We use the publicly released Sharpa Wave model~\cite{sharpa}. It has 22 finger joints: five in the thumb, five in the little finger, and four in each of the others. Six further joints move the palm, giving 28 position-controlled actuators in total. The hand is gravity-compensated, which stands in for an arm. Around its home pose, the base can move by $\pm 0.06$\,m and $\pm 1$\,rad.
+
+\textbf{Knife.} The blade is 100\,mm long and weighs 40\,g. Each handle is 130\,mm long and weighs 45\,g, for a total of 130\,g. Each handle turns on a passive hinge with range $[0,\pi]$, where $0$ is closed and $\pi$ is open. The hinges have a friction loss of $8\times10^{-4}$\,N\,m and light damping. Collisions use five boxes, two of which form the sharp part of the blade. The latch is not used.
+
+\textbf{Simulator.} We simulate with MuJoCo Warp~\cite{todorov2012mujoco,mujocowarp} at a 1\,ms step and control at 100\,Hz. With 16{,}384 parallel environments, one GPU produces 104{,}000 to 135{,}000 control steps per second during expert training and data collection.
+
+\textbf{Observation and action.} The policy observes 105 values: hand joint positions and velocities (56); knife position, 6D orientation~\cite{zhou2019rot6d}, and linear and angular velocity in the palm frame (15); hinge angles as sine and cosine, and hinge velocities (6); and the previous action (28). The action is a vector in $[-1,1]^{28}$, mapped linearly to joint position targets.
+
+\textbf{Episodes.} Episodes last 3\,s unless stated otherwise. They start with the knife resting in the palm or moving through the air above it. An episode ends early if the knife falls more than 6\,cm below the palm or moves more than 25\,cm away from it; we call this a \emph{drop}.
+
+\textbf{Tasks.} Let $d$ be the distance in metres from the knife pivot to a point just above the palm. The knife is \emph{held} to the degree
+\begin{equation}
+h(s)=\exp\!\left(-\max(d-0.08,\,0)/0.02\right).
+\end{equation}
+A handle counts as closed below $20^\circ$ and as open above $160^\circ$. The four tasks are:
+\begin{itemize}
+\item \emph{Hold}: keep the knife in the hand, $h>0.5$.
+\item \emph{Open}: bring both hinges above $0.9\pi$ while the knife is held and the blade does not touch the hand.
+\item \emph{Close}: bring both hinges below $20^\circ$ under the same conditions.
+\item \emph{Flip}: complete at least two \emph{half-flips}. A half-flip is a change of the whole knife from closed to open, or back, while held.
+\end{itemize}
+An episode in which the knife is dropped never counts as a success. We also record how often the blade touches the hand. Table~\ref{tab:tricks} lists the tricks built from these tasks, including reverse tricks that only the experts perform so far (Sec.~\ref{sec:reverse}).
+
+\begin{table}[t]
+\caption{Supported tricks and their success rates}
+\label{tab:tricks}
+\centering
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Trick & Starts from & Zero-shot (\%) & Expert (\%) \\
+\midrule
+Hold & knife on the palm & 97.8 & -- \\
+Open & closed, at rest & 99.4 & 99.6 \\
+Catch and open & thrown in the air & 35.7 & 46.4 \\
+Close & open grip & 88.8 & 89.7 \\
+Repeated flips$^{a}$ & closed, at rest & 94.8 & 4.4$^{b}$ \\
+Reverse open & closed, at rest & not trained & 99.1 \\
+Reverse close & reverse open grip & not trained & 97.3 \\
+Reverse flips$^{a}$ & closed, at rest & not trained & 90.4$^{c}$ \\
+\bottomrule
+\multicolumn{4}{@{}p{0.95\columnwidth}@{}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$At least two half-flips in 3\,s. $^{b}$Mixed training starts. $^{c}$Two experts, chained.}
+\end{tabular}
+\end{table}
+
+\section{Expert Data}
+\label{sec:data}
+
+\subsection{Per-trick experts}
+
+We train experts for opening and closing with proximal policy optimisation (PPO)~\cite{schulman2017ppo} and generalised advantage estimation~\cite{schulman2016gae}. Actor and critic are separate networks with hidden layers of 512, 256 and 128 units. The rewards combine task progress and success with a term for holding the knife. Penalties apply to abrupt actions, blade contact and drops.
+
+Each expert must start from states that the other one produces. The closing expert therefore starts mostly from the end states of the opening expert, half of them with the handles partly closed by hand-designed perturbations. The opening expert was fine-tuned in the same way, on knives that the closing expert had just closed.
+
+We also trained a third expert directly on flipping for one billion steps. Its reward pays for progress towards the next half-flip and for each completed one, and the policy is given the memory needed to track this. It reached only 4.4\pct{} success and 0.46 half-flips per episode, so we did not use it for data.
+
+\subsection{Datasets}
+
+\textbf{Expert data (C).} We roll out the experts with exploration noise whose scale is drawn per episode from $\mathcal{U}(0,1.5)$ times the expert's own standard deviation. In 30\pct{} of episodes the opening expert acts alone, and in another 30\pct{} the closing expert does. In the remaining 40\pct{} the two are \emph{chained}: control passes to the other expert after ten consecutive successful steps. Chaining yields repeated flips that neither expert performs alone. We regenerated this dataset as the experts and start states improved; versions are denoted C3, C4 and C6. C3, used for our main agent, has 5.9 million transitions in 16{,}658 episodes, with 5.1 handovers per chained episode.
+
+\textbf{Exploratory data (B).} As a reward-free alternative, we collect 5.0 million transitions with temporally correlated random actions and occasional wrist flicks. About 91\pct{} of these episodes end in a drop.
+
+Both datasets store the full simulator state, so any transition can later be labelled with any state-based reward.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize, node distance=6mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=11mm, text width=25mm, inner sep=3pt},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (sim) {Hand and knife in MuJoCo Warp};
+\node[box, right=of sim] (ppo) {PPO experts:\\open, close};
+\node[box, right=of ppo] (data) {Noisy, chained rollouts\\(no reward labels)};
+\node[box, right=of data] (tdj) {TD-JEPA:\\$\phi$, $\psi$, $\pi_z$};
+\node[box, right=of tdj] (act) {Zero-shot policy\\$\pi_{z_r}(s)$};
+\node[box, below=5mm of act] (rew) {Trick reward $r$\\$\rightarrow$ least squares $\rightarrow z_r$};
+\draw[arr] (sim) -- (ppo);
+\draw[arr] (ppo) -- (data);
+\draw[arr] (data) -- (tdj);
+\draw[arr] (tdj) -- (act);
+\draw[arr] (rew) -- (act);
+\end{tikzpicture}
+\caption{Overview. Experts for opening and closing generate data, and one agent is trained on it without rewards. A trick is then requested through its reward function, with no further training.}
+\label{fig:overview}
+\end{figure*}
+
+\section{Zero-Shot Agent}
+\label{sec:method}
+
+We use TD-JEPA~\cite{bagatella2025td}, summarised here for the two-encoder variant that we train. A state encoder $\phi$ and a task encoder $\psi$ map observations to latent vectors of 256 and 50 dimensions. A predictor $T_\phi$ estimates the discounted sum of future task features under a policy $\pi_z$ and is trained by temporal differences:
+\begin{equation}
+\mathcal{L}_\phi=\left\| T_\phi(\phi(s),a,z)-\bar\psi(s')-\gamma\,\bar T_\phi(\bar\phi(s'),a',z)\right\|^2 ,
+\end{equation}
+with $a'\sim\pi_z(\cdot\mid s')$, where bars denote slowly updated target networks. A second predictor does the same with the roles of $\phi$ and $\psi$ exchanged. An orthonormality loss on both encoders prevents collapse.
+
+If a reward is linear in the task features, $r(s)=\psi(s)^\top z$, then $T_\phi(\phi(s),a,z)^\top z$ is the action value of $\pi_z$. The actor maximises this value. Because the data is offline, we add a behaviour-cloning term in the style of TD3+BC~\cite{fujimoto2021td3bc}:
+\begin{equation}
+\mathcal{L}_\pi=-\frac{Q_z(s,\pi_z(s))}{\overline{|Q_z|}}+\beta\,\mathrm{MSE}\big(\pi_z(s),a\big).
+\label{eq:actor}
+\end{equation}
+
+\textbf{Requesting a trick.} We label 50{,}000 states from the dataset with the trick's reward and solve
+\begin{equation}
+z_r=\arg\min_z \sum_i\left(\psi(s_i)^\top z-r(s_i)\right)^2 ,
+\end{equation}
+then normalise $z_r$. No gradient steps are taken. The flip reward is a simple proxy, the speed of the handles while the knife is held, because a single state does not reveal whether a flip was completed.
+
+\textbf{Training.} All agents use a batch size of 1024, $\gamma=0.99$, a learning rate of $10^{-4}$ and, unless stated otherwise, two million updates. Our main agent uses $\beta=3$.
+
+\section{Experiments}
+\label{sec:exp}
+
+Each result uses 1024 episodes with deterministic actions. We separate start conditions that differ in difficulty. For opening and flipping, the knife either rests closed in the \emph{hand} or moves through the \emph{air} with random hinge angles. For closing, the knife is either in an open grip produced by the opening expert (\emph{open grip}) or in a synthetic, \emph{partly closed} state. All results come from one training seed per configuration.
+
+\subsection{Zero-shot tricks}
+
+Table~\ref{tab:main} compares the zero-shot agent with the experts. From in-hand starts it opens the knife as reliably as the opening expert, and it closes the knife about as often as the closing expert.
+
+Flipping shows the largest difference. The agent succeeds in 94.8\pct{} of in-hand episodes and averages 6.2 half-flips in 3\,s, whereas the dedicated flip expert succeeds in 4.4\pct{}. The two were evaluated from different start states, so the gap is indicative only. No flip reward was used to generate the training data; the agent draws on chained openings and closings.
+
+Air starts are much harder: 35.7\pct{} for opening and 23.9\pct{} for flipping. The opening experts themselves reach only 34.6\pct{} (the version that preceded our final one) and 46.4\pct{} (the final one). Some thrown knives may be impossible to catch, so the achievable maximum is unknown.
+
+\begin{table}[t]
+\caption{Success rates (\%) of the zero-shot agent and the PPO experts}
+\label{tab:main}
+\centering
+\begin{tabular}{llcc}
+\toprule
+Task & Start & PPO expert & Zero-shot (ours) \\
+\midrule
+Hold & palm & -- & 97.8 \\
+\midrule
+\multirow{2}{*}{Open} & hand & 99.6 & 99.4 \\
+ & air & 46.4$^{a}$ & 35.7 \\
+\midrule
+\multirow{2}{*}{Close} & open grip & 89.7 & 88.8 \\
+ & partly closed & 47.9 & 48.8 \\
+\midrule
+\multirow{2}{*}{Flip} & hand & \multirow{2}{*}{4.4$^{b}$} & 94.8 \\
+ & air & & 23.9 \\
+\bottomrule
+\multicolumn{4}{p{0.9\columnwidth}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$Final expert, trained after the dataset used here was collected. $^{b}$Measured on the flip expert's own training start states, not on either split.}
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{strip_open.jpg}\\[2pt]
+\includegraphics[width=\textwidth]{strip_close.jpg}\\[2pt]
+\includegraphics[width=\textwidth]{strip_flip.jpg}
+\caption{Zero-shot rollouts of one agent, with time running left to right. Top: opening from the hand (1.3\,s). Middle: closing (1.3\,s). Bottom: repeated flips (3\,s). Each clip was selected from 256 rollouts for success and little blade contact; the flip clip was also selected for its number of half-flips. Table~\ref{tab:main} gives unselected success rates.}
+\label{fig:strips}
+\end{figure*}
+
+\textbf{Longer runs.} Training episodes last at most 4\,s. To test persistence, we ran the flip task for 12\,s from in-hand starts. Of 256 rollouts, 84\pct{} reached two half-flips and never dropped the knife. The best completed 29 half-flips.
+
+\subsection{Regularisation and data}
+
+Table~\ref{tab:ablation} varies the behaviour-cloning weight $\beta$ and the training data. Without behaviour cloning, the agent fails at every trick, with or without the exploratory data. A weight of 0.3 is already enough to recover opening and closing, and larger weights mainly help holding and flipping.
+
+Adding the exploratory data B to the expert data lowers success on holding, opening and flipping. A likely reason is that the cloning term then also imitates random actions, most of which lead to a drop.
+
+\begin{table}[t]
+\caption{Effect of behaviour cloning and data (success, \%)}
+\label{tab:ablation}
+\centering
+\begin{tabular}{llcccc}
+\toprule
+Data & $\beta$ & Hold & Open & Close & Flip \\
+\midrule
+C2 & 0 & 2.7 & 0.3 & 0.0 & 0.0 \\
+B + C1 & 0 & 12.9 & 0.1 & 0.1 & -- \\
+C3 & 0.3$^{a}$ & 93.9 & 67.3 & \textbf{67.2} & 50.0 \\
+C3 & 1 & 95.7 & 70.4 & 64.6 & 62.2 \\
+C3 & 3 & \textbf{98.0} & \textbf{71.1} & 66.0 & \textbf{64.3} \\
+B + C3 & 3 & 76.2 & 64.6 & 66.3 & 42.4 \\
+\bottomrule
+\multicolumn{6}{p{0.9\columnwidth}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$Stopped at 0.5 million updates. Start conditions are mixed, so values are not comparable with Table~\ref{tab:main}. C1 and C2 are earlier versions of the expert data.}
+\end{tabular}
+\end{table}
+
+\subsection{Better experts do not guarantee a better agent}
+
+Table~\ref{tab:data} compares agents trained on successive versions of the expert data. The opening expert behind C6 is much better at catching, and the agent's air-start opening rises accordingly, from 35.7\pct{} to 47.0\pct{}. Yet in-hand flipping falls from 94.8\pct{} to 49.7\pct{}.
+
+Flipping was also unstable during this run. It stood at 89.6\pct{} after 0.25 million updates, 16.4\pct{} after 0.5 million and 74.8\pct{} after 1.5 million. The other tasks showed no comparable swings. One possible cause is the proxy reward, which measures handle speed rather than completed flips: small changes in the inferred $z_r$ could then select quite different behaviour. We have not tested this explanation, and with one seed per dataset we cannot separate the effect of the data from training variance.
+
+\begin{table}[t]
+\caption{Effect of the expert-data version ($\beta=3$, success, \%)}
+\label{tab:data}
+\centering
+\begin{tabular}{llccc}
+\toprule
+Task & Start & C3 & C4 & C6 \\
+\midrule
+\multirow{2}{*}{Open} & hand & 99.4 & 99.4 & \textbf{99.6} \\
+ & air & 35.7 & 34.1 & \textbf{47.0} \\
+\multirow{2}{*}{Close} & open grip & \textbf{88.8} & 85.5 & 88.1 \\
+ & partly closed & 48.8 & \textbf{49.1} & 47.3 \\
+\multirow{2}{*}{Flip} & hand & \textbf{94.8} & 90.8 & 49.7 \\
+ & air & \textbf{23.9} & 15.9 & 14.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reversing the Rotation}
+\label{sec:reverse}
+
+None of the task rewards mentions a direction of rotation, and the experts settle on one. In held-out chained episodes, 99\pct{} of 849 openings turn the knife the same way about its transverse axis, and all 736 closings turn it back the other way. Seen from the palm, the opening expert rolls the knife about the finger axis, by a median of $187^\circ$ from the closed rest pose. An agent trained on this data has seen almost no other way to open the knife.
+
+We therefore trained an opening expert that must roll the knife the other way. The signed roll $\rho$ about the finger axis is accumulated from the start of the episode and frozen once both handles are open. An opening counts only if $\rho\geq 60^\circ$ in the requested direction. The policy also observes $\rho$ and whether the knife has been opened. As a check, the original expert succeeds in every episode when its own direction is requested, and in none when the reverse is.
+
+Three designs failed before one worked (Table~\ref{tab:reverse}). All were tested from the closed knife at rest.
+\begin{enumerate}
+\item \emph{Pay for openness at every step.} The policy rolls the knife over, pries the handles to about $80^\circ$ and holds them there.
+\item \emph{Pay only for progress}, and start 60\pct{} of episodes with part of the opening already done. The policy learns to finish some of these, but from rest it holds the closed knife still. Waiting costs nothing, whereas an attempt risks a drop.
+\item \emph{The same reward, with most of the assisted starts nearly closed.} The behaviour from rest does not change.
+\item \emph{Pay for openness and for opening speed at every step}, with a larger bonus for success. Training continues from the policy of design~1, and 40\pct{} of episodes start in the second half of the trick, with the handles spread evenly between $60^\circ$ and $180^\circ$ so as to cover the point where design~1 stalled.
+\end{enumerate}
+
+With the fourth design, the rate from rest is 0.6\pct{} after 105 million steps and 92.2\pct{} after 210 million. The knife rolls by a median of $183^\circ$ at that point, close to a mirror image of the original trick. The first successful policy was not clean: the blade touched the hand in 16.3\pct{} of time steps. Further training removed most of this contact. After one billion steps the expert opens the knife in 99.1\pct{} of 1024 episodes without dropping it, typically within 0.3\,s. The blade touches the hand in 0.2\pct{} of time steps, against 0.3\pct{} for the original expert, and 64\pct{} of the episodes succeed with no contact at all. Design~4 changed the reward, the initial policy and the start states together, so we cannot say which of them was decisive.
+
+\textbf{Closing and chaining.} The original closing expert drops the knife in 75\pct{} of episodes that start from the reverse opener's grips, so we trained a second closer there. It must undo the roll, and half of its episodes start partly closed. After one billion steps it succeeds in 97.3\pct{} of 1024 episodes, with blade contact in 1.6\pct{} of time steps.
+
+Chained as in Sec.~\ref{sec:data}, the two reverse experts at first managed one opening and one closing, and then never reopened the knife (0 of 1024 episodes). The closer leaves it lying across the palm, rolled by about $133^\circ$ from the rest pose that the opener was trained on. We therefore trained the opener for a further 600 million steps, with 60\pct{} of episodes starting from these grips or part-open versions of them, and with the roll counted from the start of the episode. Table~\ref{tab:chain} compares the result with the original pair. Over 3\,s the reverse pair completes at least two half-flips without a drop in 90.4\pct{} of episodes. Over 6\,s it drops the knife about as often as the original pair but flips more slowly.
+
+The two experts must also match each other. Training the closer alone from 629 million to one billion steps improved it as a single trick, yet raised the share of 6\,s chains that end in a drop from 15.5\pct{} to 22.9\pct{}. We therefore use the earlier closer for chaining. The reverse experts are not yet part of the data used to train the zero-shot agent.
+
+
+\begin{table}[t]
+\caption{Learning to open the knife in the reverse direction, from a closed knife at rest (1024 episodes)}
+\label{tab:reverse}
+\centering
+\begin{tabular}{lccc}
+\toprule
+Design & Steps & Handle & Opened \\
+ & ($10^6$) & angle$^{a}$ ($^\circ$) & (\%) \\
+\midrule
+1. Openness per step & 262 & 81 & $<$0.1 \\
+2. Progress, assisted starts & 157 & 3 & 0.0 \\
+3. Progress, nearly closed starts & +105 & 1 & 0.0 \\
+4. Openness and speed per step & +105 & 129 & 0.6 \\
+ & +210 & 180 & 92.2 \\
+ & +1000 & 180 & \textbf{99.1} \\
+\bottomrule
+\multicolumn{4}{p{0.9\columnwidth}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$Largest angle of the less open handle, median over episodes. ``Opened'' is the share of episodes that reach a full reverse opening at any time. ``+'' marks steps added to an earlier policy: design~3 continues from design~2, and design~4 from design~1.}
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Chained experts from a closed knife at rest (2048 episodes)}
+\label{tab:chain}
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & Original & Reverse \\
+\midrule
+$\geq$2 half-flips in 3\,s, no drop (\%) & 93.9 & 90.4 \\
+$\geq$2 half-flips in 6\,s, no drop (\%) & 84.6 & 80.7 \\
+Half-flips in 6\,s, mean (best) & 9.6 (15) & 7.0 (10) \\
+Dropped within 6\,s (\%) & 14.5 & 15.5 \\
+Median time to open / close (s) & 0.34 / 0.49 & 0.51 / 0.79 \\
+Blade contact (\% of steps) & 6.4 & 5.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{How Predictable Is the Knife?}
+\label{sec:wm}
+
+SuperMimic-style training~\cite{supermimic2026} needs a differentiable model that stays accurate for 16 to 32 steps. We test this requirement on the balisong.
+
+\subsection{Sensitivity of the simulator}
+
+We first replayed the recorded actions of 64 chained episodes from their exact start states. The median knife-position error was about $10^{-4}$\,mm after 0.1\,s, 2.5\,mm after 0.4\,s and 27\,mm after 0.8\,s, and 86 to 89\pct{} of the replays ended in a drop. Two identical replays also differed from each other, by a median of 3.9\,mm after 0.4\,s, so the parallel simulator is not exactly repeatable. Tiny numerical differences are thus amplified by contact, and open-loop execution fails within a second. Feedback is essential.
+
+\subsection{Learned world model}
+
+We train a residual network with four blocks of width 1024 to predict the change in a 75-dimensional state, consisting of the hand joints, the knife pose and velocities, and the hinge angles and velocities. It is trained on C6 with a 16-step rollout loss and tested on 8192 windows from held-out episodes, using the recorded actions.
+
+Table~\ref{tab:wm} reports the 36\pct{} of windows in which a hinge exceeds 10\,rad/s. After 16 steps the median error is 3.8\,mm in knife position and $4.1^\circ$ in hinge angle, about a tenth or less of the error of assuming that nothing moves. The error grows little between 16 and 32 steps. The tail is heavier: the 90th percentile of the hinge error at 16 steps is $15.8^\circ$.
+
+\begin{table}[t]
+\caption{World-model error on fast-hinge windows, median (90th percentile)}
+\label{tab:wm}
+\centering
+\begin{tabular}{lccc}
+\toprule
+Horizon & Position (mm) & Rotation ($^\circ$) & Hinge ($^\circ$) \\
+\midrule
+1 step & 1.1 (2.5) & 1.8 (4.3) & 0.6 (1.8) \\
+8 steps & 3.3 (8.5) & 5.0 (17.2) & 3.2 (10.6) \\
+16 steps & 3.8 (10.2) & 6.0 (23.4) & 4.1 (15.8) \\
+32 steps & 4.2 (11.2) & 6.6 (27.2) & 4.3 (19.9) \\
+\midrule
+No motion, 16 & 35.9 (71.5) & 67.7 (135.6) & 67.3 (152.8) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training a policy through the model}
+
+We then trained a flipping policy through this model. The policy observes the current state and the reference state 1, 2, 4, 8 and 16 steps ahead, and tracks recorded chained episodes. It is first behaviour-cloned and then trained for 30\,000 updates by backpropagation through 16-step model rollouts that start from recorded states, with a tracking loss and a small cloning term. Unlike SuperMimic, we use no critic, and in this first experiment we do not refit the model on the policy's own data. We evaluate in the simulator on 291 held-out references of 4\,s, which contain 5.4 half-flips on average. An episode succeeds if it completes at least two half-flips without a drop.
+
+\begin{table}[t]
+\caption{Tracking held-out flip references in the simulator}
+\label{tab:bptt}
+\centering
+\begin{tabular}{lcccc}
+\toprule
+Policy & Half-flips & Success & Dropped & Position \\
+ & & (\%) & (\%) & error (mm) \\
+\midrule
+Open-loop replay & 0.77 & 0.0 & 88.7 & 28.2 \\
+Behaviour cloning & 0.42 & 0.0 & 91.8 & 37.0 \\
+World-model training & 0.24 & 0.0 & 94.2 & 49.8 \\
+With model refitting & 0.69 & 0.3 & 91.8 & 41.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The first experiment fails (Table~\ref{tab:bptt}). In the model, the trained policy tracks the knife to 2.2\,mm and the hinges to $1.8^\circ$. In the simulator it drops the knife in 94.2\pct{} of episodes and does no better than cloning. We identify two causes.
+
+First, the model is not accurate where the policy goes. On the policy's own simulator rollouts, the median error after 16 steps is 29.0\,mm in position and $35.9^\circ$ in hinge angle, against 3.8\,mm and $4.1^\circ$ on the fast-hinge windows of expert data. For the 32 steps before each of 273 drops, the knife ends more than 15\,cm from the palm in 91\pct{} of cases, but in only 3\pct{} of the model's predictions. The policy therefore receives no signal that it is about to drop the knife.
+
+Second, the cloned policy hardly uses the knife state. Perturbing the hand joints by 0.01\,rad changes its action by a mean square of 0.44, close to the 0.53 variance of the actions themselves. Perturbing the knife position by 2\,mm or the hinges by 0.05\,rad changes it by about $10^{-4}$. The future hand poses in the reference appear to reveal the recorded action, so cloning amounts to replay. Training through the model makes the policy respond to the knife, but only weakly: 0.012 and 0.028 for the same perturbations, measured after 20\,000 updates.
+
+Low error on held-out expert data is thus not sufficient for training through the model. We therefore ran a second experiment that addresses both causes. It starts from a policy cloned with input noise and repeats twelve rounds of simulator rollouts, model refitting on those rollouts, and policy training through the refitted model. Before each refit, we test the model on the new rollouts. The share of drops it foresees from 16 steps ahead rises from 3\pct{} to 57\pct{}. The policy improves from 0.30 to 0.69 half-flips, but it stays below open-loop replay, still drops the knife in 91.8\pct{} of episodes, and succeeds in one of 291. Refitting thus makes the model more aware of drops, but it does not yield a working policy within twelve rounds.
+
+\section{Limitations}
+
+All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. We report one training seed per configuration, and we compare with no other zero-shot method. Blade contact is penalised but not excluded: in unsplit evaluations it occurs in 1.8 to 8.0\pct{} of time steps, depending on the task. The zero-shot agent's tricks are limited to opening, closing and their repetition, all in one direction of rotation.
+
+\section{Conclusion}
+
+One agent, trained without task rewards on chained opening and closing experts, can hold, open, close and repeatedly flip a simulated butterfly knife when given only a reward function for each. It matches the experts on in-hand opening and on closing, and it flips far more reliably than a policy we trained directly for flipping. Success depends on staying close to expert data, and catching a knife from the air remains largely unsolved. The knife can also be flipped in the reverse direction by a second pair of experts, once each has been trained on the grips that the other leaves. A world model that is accurate on expert data was not enough to train a flipping policy by backpropagation. Natural next steps are training the agent on both directions, a flip reward that identifies completed flips, repeated training seeds, and transfer to hardware with a blunt training knife.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

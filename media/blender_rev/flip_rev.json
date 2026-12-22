@@ -1,0 +1,44 @@
+{
+ "open": [
+  "runs/balisong_ppo/rchain1/open_rev_chain/checkpoint_262M.pt",
+  262144000
+ ],
+ "close": [
+  "runs/balisong_ppo/crev1/close_rev/checkpoint_chain262.pt",
+  471859200
+ ],
+ "seconds": 6.0,
+ "switch_after": 10,
+ "half_flips_mean": 5.46,
+ "half_flips_max": 8,
+ "reached_k_half_flips": [
+  0.999,
+  0.974,
+  0.917,
+  0.852,
+  0.721,
+  0.622,
+  0.357,
+  0.014,
+  0.0,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "2_or_more_and_not_dropped": 0.816,
+ "dropped": 0.164,
+ "ended_while_opening / dropped": 0.121,
+ "stuck_opening (no handover in last 2 s)": 0.091,
+ "stuck_closing (no handover in last 2 s)": 0.085,
+ "median_s_open_close": [
+  0.76,
+  0.87
+ ],
+ "blade_on_hand_step_fraction": 0.0625,
+ "clip": {
+  "rollout": 904,
+  "half_flips": 8,
+  "blade_on_hand_steps": 11,
+  "frames": 601
+ }
+}
