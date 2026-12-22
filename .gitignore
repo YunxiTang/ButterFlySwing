@@ -14,3 +14,12 @@ datasets/
 # full-size videos; the *_small.mp4 copies are tracked
 media/blender_long/studio/flip_long.mp4
 media/blender_rev/flip_rev.mp4
+
+# LaTeX build files
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
