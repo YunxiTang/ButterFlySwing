@@ -56,6 +56,8 @@ class Args:
     cut_penalty: float = 0.2
     action_rate_penalty: float = 0.02
     reward_scale: float = 0.1
+    restart_share: float = 0.0  # share of worlds put back at rest after every rollout; a good policy hardly ever fails,
+    # so without this it stops practising the start from rest
     teacher_coef: float = 1.0  # squared distance to the expert's action, falls to 0 over `teacher_decay` of the run
     teacher_decay: float = 0.5
     good_pair: float = 0.85  # pairs on which the experts succeed at least this often are kept near them
@@ -128,6 +130,12 @@ def main(a: Args) -> None:
                 pot = torch.where(o["new"], seq.potential(seq.state), o["potential"])
                 prev_a, fresh = act.clamp(-1, 1), over
             nxt = critic(value_in()).squeeze(-1)
+            if a.restart_share > 0:  # after the bootstrap value, so it counts as a cut, not as a failure
+                back = torch.rand(N, device=dev) < a.restart_share
+                seq.restart(back)
+                for x in teach.ex:
+                    x.reset(back, seq.state)
+                pot, fresh = torch.where(back, seq.potential(seq.state), pot), fresh | back
             adv, g = torch.zeros_like(buf["r"]), 0.0
             for t in reversed(range(T)):
                 live = 1 - buf["done"][t]

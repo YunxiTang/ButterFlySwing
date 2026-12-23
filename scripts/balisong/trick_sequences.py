@@ -64,6 +64,16 @@ class TrickSequences:
         """A random trick that can follow prev, drawn with self.weights."""
         return torch.multinomial(self.weights[prev], 1, generator=self.gen).squeeze(-1)
 
+    def restart(self, mask: torch.Tensor) -> None:
+        """Put these worlds back at the closed knife at rest, with a new command."""
+        self.obs = self.env.reset(mask)
+        self.prev = torch.where(mask, torch.full_like(self.prev, REST), self.prev)
+        self.cmd = torch.where(mask, self._draw(self.prev), self.cmd)
+        self.streak[mask], self.since[mask], self.wrong[mask] = 0, 0, 0
+        self.state = self.env.knife_state()
+        for j in self.judges:
+            j.reset(mask, self.state)
+
     def potential(self, s: dict) -> torch.Tensor:
         """Progress of every world's commanded trick, about 0 at the start of the command and 10-15 when it is done."""
         p = []
@@ -167,7 +177,8 @@ class Score:
                     "mean_s": round(self.time[k].item() / max(self.ok[k].item(), 1) / 100, 2),
                     "blade_contact_steps": round(100 * (self.cut[k] / self.steps[k]).item(), 1)}
         r["all"] = {"n": int(self.n.sum()), "success": round(100 * (self.ok.sum() / self.n.sum()).item(), 1),
-                    "dropped": round(100 * (self.drop.sum() / self.n.sum()).item(), 1)}
+                    "dropped": round(100 * (self.drop.sum() / self.n.sum()).item(), 1),
+                    "blade_contact_steps": round(100 * (self.cut.sum() / self.steps.sum()).item(), 2)}
         return r
 
 
