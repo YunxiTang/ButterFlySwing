@@ -1,31 +1,31 @@
 {
- "checkpoint": "runs/balisong_ppo/roll1/rollover/checkpoint_210M.pt",
- "env_steps": 209715200,
+ "checkpoint": "runs/balisong_ppo/roll1/rollover/checkpoint_1B.pt",
+ "env_steps": 999817216,
  "task": "rollover",
  "rollouts": 1024,
- "reached_success": 0.8720703125,
- "reached_and_not_dropped": 0.8720703125,
+ "reached_success": 0.9853515625,
+ "reached_and_not_dropped": 0.9853515625,
  "success_step_p10_50_90": [
-  117.0,
-  163.0,
-  230.79998779296875
+  80.0,
+  90.0,
+  112.0
  ],
  "blade_on_hand_steps_p10_50_90": [
   0.0,
-  3.0,
-  12.0
+  0.0,
+  2.0
  ],
- "blade_on_hand_step_fraction": 0.01944010518491268,
- "blade_free_and_success": 0.2392578125,
+ "blade_on_hand_step_fraction": 0.003027343889698386,
+ "blade_free_and_success": 0.7919921875,
  "rollout": 675,
- "clip_success_step": 97,
+ "clip_success_step": 75,
  "clip_blade_on_hand_steps": 0,
- "frames": 179,
- "min_turns": 3,
- "clip_net_turn_deg": -1586.9676513671875,
+ "frames": 137,
+ "min_turns": 5,
+ "clip_net_turn_deg": -3427.067626953125,
  "net_turn_deg_not_dropped_p10_50_90": [
-  -2823.4013671875,
-  -2173.12060546875,
-  -1142.5179443359375
+  -7658.5927734375,
+  -7378.76904296875,
+  -6767.5087890625
  ]
 }
