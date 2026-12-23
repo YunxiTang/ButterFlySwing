@@ -7,11 +7,13 @@ commanded policy (distill_commanded.py).
 
 import dataclasses
 import json
+import math
 from pathlib import Path
 
 import torch
 import tyro
 
+from metamotivo.envs.balisong.rewards import held, r_open
 from metamotivo.envs.balisong.tasks import TASKS, DirectedClosing, DirectedOpening, RolloverTracker, close_success, open_success
 from metamotivo.envs.balisong.warp_env import BalisongEnvConfig, BalisongWarpEnv
 from scripts.balisong.chain_experts import Expert
@@ -42,23 +44,38 @@ class TrickSequences:
         # one judge per trick, all running on every world; only the commanded one counts
         self.judges = [DirectedOpening(+1.0, from_start=True), DirectedClosing(-1.0), DirectedOpening(-1.0, from_start=True),
                        DirectedClosing(+1.0), RolloverTracker()]
+        # how likely each trick is after each previous one (row REST: after a reset); 0 where it cannot follow
+        self.allowed = torch.zeros(REST + 1, REST, device=self.dev)
+        for prev in range(REST + 1):
+            for k in OPENS if prev in (REST, *CLOSES) else (*CLOSES, *ROLLS):
+                self.allowed[prev, k] = float(prev not in ROLLS or k not in ROLLS)  # not two rollovers in a row
+        self.weights = self.allowed.clone()
+        self.stop_wrong = False  # also end a trick as failed once it was finished turning the wrong way
         self.obs = self.env.reset()
         self.cmd = self._draw(torch.full((num_envs,), REST, device=self.dev))
         self.prev = torch.full((num_envs,), REST, device=self.dev)
-        self.streak, self.since = (torch.zeros(num_envs, device=self.dev) for _ in range(2))
+        self.streak, self.since, self.wrong = (torch.zeros(num_envs, device=self.dev) for _ in range(3))
         s = self.env.knife_state()
         for j in self.judges:
             j.reset(None, s)
         self.state = s
 
     def _draw(self, prev: torch.Tensor) -> torch.Tensor:
-        """A random trick that can follow prev: openings after a closing or at rest, the others on an open knife (not
-        two rollovers in a row)."""
-        closed = (prev == REST) | (prev == 1) | (prev == 3)
-        after_open = torch.tensor([1, 3, 4], device=self.dev)[torch.randint(0, 3, prev.shape, device=self.dev, generator=self.gen)]
-        after_roll = torch.tensor([1, 3], device=self.dev)[torch.randint(0, 2, prev.shape, device=self.dev, generator=self.gen)]
-        opening = torch.tensor([0, 2], device=self.dev)[torch.randint(0, 2, prev.shape, device=self.dev, generator=self.gen)]
-        return torch.where(closed, opening, torch.where(prev == 4, after_roll, after_open))
+        """A random trick that can follow prev, drawn with self.weights."""
+        return torch.multinomial(self.weights[prev], 1, generator=self.gen).squeeze(-1)
+
+    def potential(self, s: dict) -> torch.Tensor:
+        """Progress of every world's commanded trick, about 0 at the start of the command and 10-15 when it is done."""
+        p = []
+        for k, j in enumerate(self.judges):
+            if k in ROLLS:
+                p.append(5.0 * (j.far / (2 * math.pi)).clamp(max=self.roll_turns))
+            elif k in CLOSES:
+                j.state = s
+                p.append(j._phi())  # roll the commanded way (5) and both handles closing (10)
+            else:
+                p.append(j._phi() + 5.0 * j._gate() * r_open(s))
+        return torch.stack(p)[self.cmd, torch.arange(self.N, device=self.dev)]
 
     def step(self, action: torch.Tensor) -> dict:
         """Returns what happened to each world's command this step; `new` marks worlds whose command (re)started, and
@@ -66,21 +83,26 @@ class TrickSequences:
         self.obs, term, _, info = self.env.step(action)
         s = info["state"]
         ends = [open_success(s), close_success(s)]
-        done, lax = [], []
+        done, lax, turned = [], [], []
         for k, j in enumerate(self.judges):
             q = dict(s)
             j(q)
             end = ends[1] if k in CLOSES else ends[0]
             lax.append(end)
-            done.append(end & ((q["turns"] >= self.roll_turns) if k in ROLLS else q["dir_ok"]))
+            turned.append((q["turns"] >= self.roll_turns) if k in ROLLS else q["dir_ok"])
+            done.append(end & turned[-1])
         pick = lambda x: torch.stack(x)[self.cmd, torch.arange(self.N, device=self.dev)]  # noqa: E731
         ok = pick(done) & ~term
         self.streak = (self.streak + 1) * ok
         self.since += 1
         success = self.streak >= self.switch_after
         late = ~term & ~success & (self.since >= self.limit)
+        if self.stop_wrong:
+            finished = pick([j.opened if k not in ROLLS else torch.zeros_like(term) for k, j in enumerate(self.judges)])
+            self.wrong = (self.wrong + 1) * (finished & ~pick(turned) & ~success)
+            late |= ~term & (self.wrong >= self.switch_after)
         out = {"cmd": self.cmd.clone(), "prev": self.prev.clone(), "steps": self.since.clone(), "success": success, "dropped": term,
-               "late": late, "wrong_way": late & pick(lax), "cut": s["blade_contact"] > 0, "state": s, "final_physics": info["final_physics"]}
+               "late": late, "potential": self.potential(s), "held": held(s), "wrong_way": late & pick(lax), "cut": s["blade_contact"] > 0, "state": s, "final_physics": info["final_physics"]}
         if late.any():
             self.obs = self.env.reset(late)
         new = term | late | success
@@ -88,7 +110,7 @@ class TrickSequences:
         if new.any():
             self.prev = torch.where(success, self.cmd, torch.where(new, torch.full_like(self.cmd, REST), self.prev))
             self.cmd = torch.where(new, self._draw(self.prev), self.cmd)
-            self.streak[new], self.since[new] = 0, 0
+            self.streak[new], self.since[new], self.wrong[new] = 0, 0, 0
             self.state = self.env.knife_state()  # after the resets
             for j in self.judges:
                 j.reset(new, self.state)

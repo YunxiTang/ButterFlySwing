@@ -1,0 +1,29 @@
+{
+ "checkpoint": "runs/commanded/ppo1/checkpoint_209M.pt",
+ "env_steps": 209715200,
+ "tricks": [
+  "open",
+  "close",
+  "open_rev",
+  "close_rev",
+  "open",
+  "rollover",
+  "close"
+ ],
+ "rollouts": 2048,
+ "finished_list": 0.9912109375,
+ "finished_and_not_dropped": 0.97802734375,
+ "blade_contact_steps_median": 8.0,
+ "rollout": 1157,
+ "clip_blade_contact_steps": 2,
+ "clip_done_at_step": [
+  46,
+  87,
+  133,
+  183,
+  211,
+  259,
+  297
+ ],
+ "frames": 338
+}
