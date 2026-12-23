@@ -1,4 +1,22 @@
-# Balisong PPO experts (dataset C)
+# Balisong PPO experts
+
+One checkpoint per trick:
+
+| Trick | File | Success | Dropped | Tested from |
+|-------|------|---------|---------|-------------|
+| Open | `open.pt` | 99.6% | 0.1% | closed knife at rest |
+| Close | `close.pt` | 89.7% | 1.8% | open grips left by `open.pt` |
+| Reverse open | `open_rev.pt` | 99.1% | - | closed knife at rest |
+| Reverse close | `close_rev.pt` | 97.3% | 1.1% | open grips left by the reverse opener |
+| Rollover | `rollover.pt` | 99.6% | 0.3% | open grips left by `open.pt` and `open_rev.pt` |
+| Repeated flips, usual direction | `open.pt` + `close.pt` | 93.9% | - | closed knife at rest, 2 or more half-flips in 3 s |
+| Repeated flips, reverse | `open_rev_chain.pt` + `close_rev_chain.pt` | 90.4% | - | closed knife at rest, 2 or more half-flips in 3 s |
+| Repeated flips, single policy | `flip.pt` | 4.4% | 9.2% | its own training starts (failed design, kept for reference) |
+
+For a single reverse trick use `open_rev.pt` / `close_rev.pt`; to do them in turn use the `_chain` pair, which was
+trained on each other's grips. Success never counts a dropped knife.
+
+## Training and dataset C
 
 Per-trick PPO experts for the Sharpa hand + balisong env, trained with `scripts/balisong/train_ppo.py` in
 MuJoCo Warp. `open.pt` and `close.pt` are the exact checkpoints that generated dataset C v6 (same files as
@@ -10,8 +28,31 @@ with the previous open expert (`open.pt` as of commit ae8b2f4) and the same clos
 | `open.pt`  | open_wedge | `runs/balisong_ppo/ft3/open_wedge`: the previous open expert (`runs/balisong_ppo/ft/open`) fine-tuned 300M steps on `open_wedge` (`runs/balisong_ppo/ft/open_wedge`), 200M more with knuckle links counted in the wedge check (`runs/balisong_ppo/ft2/open_wedge`), then 100M with half the starts from close-expert end states (`datasets/balisong_starts/open_reopen_mixed.pt`) to win back reopening a just-closed knife | 300M + 300M + 200M + 100M | yes (v6) |
 | `close.pt` | close | `runs/balisong_ppo/close` (starts: open-expert end states, half synthetic partly-closed) | 1.0B | yes |
 | `flip.pt`  | flip  | `runs/balisong_ppo/flip` | 1.0B | no: 4% success |
+| `open_rev.pt` | open_rev | `runs/balisong_ppo/rev5/open_rev`, from the first reverse opener (`runs/balisong_ppo/open_rev`, 262M steps) | 262M + 1.0B | not yet |
+| `open_rev_chain.pt` | open_rev_chain | `runs/balisong_ppo/rchain1/open_rev_chain`: the reverse opener at 786M steps, trained further on the grips the reverse closer leaves | 262M + 786M + 600M | not yet |
+| `close_rev.pt` | close_rev | `runs/balisong_ppo/crev1/close_rev`, final, from `close.pt` | 1.0B | not yet |
+| `close_rev_chain.pt` | close_rev | the same run at 629M steps, which follows the chain opener better than the final one (15.5% against 22.9% of 6 s chains dropped) | 629M | not yet |
+| `rollover.pt` | rollover | `runs/balisong_ppo/roll1/rollover`, from `open.pt` | 1.0B | not yet |
 
-## Results
+## Doing one trick after another
+
+How often each trick (column) works right after the one in the row, from random sequences of commands
+(`scripts/balisong/trick_sequences.py`, `open.pt`, `close.pt`, `open_rev_chain.pt`, `close_rev_chain.pt`, `rollover.pt`;
+at least 2700 handovers per entry, 3 s per trick, turned the right way and not dropped, rollover = 2 full turns):
+
+| After | Open | Reverse open | Close | Reverse close | Rollover |
+|-------|------|--------------|-------|---------------|----------|
+| closed at rest | 99.4% | 99.7% | - | - | - |
+| Open | - | - | 91.9% | **51.6%** | 99.4% |
+| Reverse open | - | - | **23.9%** | 93.3% | 97.2% |
+| Close | 96.1% | **66.2%** | - | - | - |
+| Reverse close | **62.9%** | 87.1% | - | - | - |
+| Rollover | - | - | 95.2% | **18.8%** | - |
+
+The experts follow each other well within one direction and much less reliably when the direction changes (bold): many
+of those closings do close the knife, but turn it the other way.
+
+## Results of the open, close and flip experts
 
 4096 episodes of 300 steps (3 s) per start set, deterministic actions. Success excludes dropped episodes;
 "stall" is neither success nor drop. Air starts use the tightened air reset of commit 5c8c4ac (knife closer
@@ -53,7 +94,8 @@ ac.load_state_dict(ck["model"])
 action = ac.act(obs, deterministic=True)  # obs: make_reward_fn(TASKS[ck["task"]]).policy_obs(env observation)
 ```
 
-The flip expert's observation has 9 extra task-memory inputs (`obs_dim` 114). Slow-motion rollouts:
+Some experts have extra task-memory inputs after the 105 environment ones (`obs_dim`): 9 for flip, 2 for the reverse
+openers, 3 for the reverse closers and 4 for the rollover. `policy_obs` adds them. Slow-motion rollouts:
 
 ```bash
 MUJOCO_GL=egl python -m scripts.balisong.play_policy --checkpoint checkpoints/balisong/ppo_experts/open.pt \

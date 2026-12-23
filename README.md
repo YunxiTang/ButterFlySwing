@@ -35,7 +35,7 @@ Success rates are from 1024 or more simulated episodes of 3 s, and a dropped kni
 
 [3] Taking over from either opening expert. The typical 3 s episode has 19 full turns, and 0.3% of episodes end in a drop.
 
-The reverse and rollover videos each show the best of 1024 rollouts; the reverse ones come from earlier versions of the experts. The checkpoints of these experts are not in the repo yet.
+The reverse and rollover videos each show the best of 1024 rollouts; the reverse ones come from earlier versions of the experts. All the experts are in [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md).
 
 ## Installation
 
@@ -96,7 +96,7 @@ The closing expert must start from open grips, so training it and generating dat
 | [metamotivo/evaluations/balisong.py](metamotivo/evaluations/balisong.py) | zero-shot evaluation and trick rewards |
 | [scripts/balisong](scripts/balisong) | expert training, data generation, playback, Blender rendering, world-model experiments |
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
-| [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | open, close and flip experts (the reverse and rollover experts are not included yet) |
+| [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | one expert per trick, with test results |
 | [paper](paper) | paper draft |
 
 ## Limitations
