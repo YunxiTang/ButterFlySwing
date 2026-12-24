@@ -25,6 +25,7 @@ class Args:
     sharpa_root: str = "../third_party/sharpa-urdf-usd-xml"
     num_envs: int = 1024
     seconds: float = 6.0
+    start_speed: float | None = None  # share of the usual spin at the start, 0: hanging still; None: as the checkpoint was trained for
     seed: int = 777  # other starts than in training
     slow: float = 0.25  # playback speed
 
@@ -49,11 +50,13 @@ def video(m: mujoco.MjModel, qpos: np.ndarray, out: Path, fps: float) -> None:
 def main(a: Args) -> None:
     ck = torch.load(a.checkpoint, weights_only=False)
     cfg = json.loads((Path(a.checkpoint).parent / "config.json").read_text())
-    e = ChaplinEnv(TrainArgs(num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
+    entry = cfg.get("entry", False) if a.start_speed is None else a.start_speed < 1
+    e = ChaplinEnv(TrainArgs(entry=entry, num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
                              sharpa_root=a.sharpa_root))
     ac = ActorCritic(ck["obs_dim"], len(ACT), PPOConfig(**{**ck["ppo"], "hidden": tuple(ck["ppo"]["hidden"])})).to(e.dev)
     ac.load_state_dict(ck["model"])
-    r = evaluate(e, ac, FREE, round(a.seconds / e.dt), record=256)
+    bank = e.build_bank(a.start_speed, a.start_speed) if a.start_speed else None
+    r = evaluate(e, ac, FREE, round(a.seconds / e.dt), record=256, bank=bank)
     qpos, turns, life = r.pop("qpos"), r.pop("turns"), r.pop("life")
     print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()}))
     out = Path(a.out)

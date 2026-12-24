@@ -1,0 +1,47 @@
+{
+ "controller": "checkpoints/balisong/chaplin/controller.pt",
+ "combos": [
+  0
+ ],
+ "out": "runs/chaplin_entry",
+ "minutes": 40.0,
+ "free_from": 0.75,
+ "eval_every": 5.0,
+ "num_envs": 8192,
+ "horizon": 24,
+ "episode_steps": 300,
+ "eval_steps": 600,
+ "finger_up": 30.0,
+ "hinge_start": 0.0008,
+ "hinge_factor": 0.7,
+ "advance_turns": 4.0,
+ "init": "checkpoints/balisong/chaplin/chaplin.pt",
+ "entry": true,
+ "grace": 1.5,
+ "speed_step": 0.1,
+ "advance_share": 0.7,
+ "sharpa_root": "../third_party/sharpa-urdf-usd-xml",
+ "seed": 0,
+ "ppo": {
+  "horizon": 32,
+  "epochs": 5,
+  "minibatches": 4,
+  "gamma": 0.99,
+  "lam": 0.95,
+  "clip": 0.2,
+  "value_clip": 0.2,
+  "value_coef": 1.0,
+  "entropy_coef": 0.0,
+  "lr": 0.0003,
+  "target_kl": 0.016,
+  "lr_min": 1e-05,
+  "max_grad_norm": 1.0,
+  "init_log_std": -1.4,
+  "min_std": 0.08,
+  "hidden": [
+   512,
+   256,
+   128
+  ]
+ }
+}

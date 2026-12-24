@@ -5,6 +5,12 @@ other fingers keep their pose). Episodes start with the knife already spinning o
 Curriculum: the handle pivots start stiff, where circling alone works, and get looser each time the policy averages
 `advance_turns` turns per episode. What counts is the regular test on the normal, free pivots ("EVAL free").
 
+With --entry the policy also learns to start the spin: the knife starts slower and slower, down to hanging still over the
+finger, and has `grace` seconds to get going. The test then starts from hanging still:
+
+    ... -m scripts.balisong.train_chaplin --entry --init checkpoints/balisong/chaplin/chaplin.pt \
+        --controller checkpoints/balisong/chaplin/controller.pt --combos 0 --hinge_start 8e-4 --out runs/chaplin_entry
+
     systemd-run --user --scope -p MemoryMax=24G --quiet .venv/bin/python -m scripts.balisong.train_chaplin \
         --controller runs/chaplin_feasibility/up30_stiff/locked.pt --minutes 60
 """
@@ -47,6 +53,11 @@ class Args:
     hinge_start: float = 2.0
     hinge_factor: float = 0.7
     advance_turns: float = 4.0
+    init: str | None = None  # checkpoint to continue from
+    entry: bool = False  # learn to start the spin, see above
+    grace: float = 1.5  # s, with --entry: time before a knife that does not turn ends the episode
+    speed_step: float = 0.1  # with --entry: the slowest start (share of the usual spin) goes down by this ...
+    advance_share: float = 0.7  # ... each time this share of the slowest starts last the whole episode
     sharpa_root: str = "../third_party/sharpa-urdf-usd-xml"
     seed: int = 0
     ppo: PPOConfig = dataclasses.field(default_factory=lambda: PPOConfig(init_log_std=-1.4, min_std=0.08, minibatches=4, epochs=5))
@@ -60,12 +71,15 @@ class ChaplinEnv:
         self.ids = torch.tensor([self.sim.act[n] for n in ACT], device=self.dev)
         self.scale = torch.tensor(SCALE, device=self.dev)
         self.gen = torch.Generator(device=self.dev).manual_seed(a.seed)
-        self._build_bank()
+        self.grace = round(a.grace / self.dt) if a.entry else 0
+        self.lo = 1.0  # slowest start in the bank
+        self.eval_bank = self.build_bank(0.0, 0.0) if a.entry else None
+        self.bank = self.build_bank(1.0, 1.0)
         self.set_hinge(a.hinge_start)
         z = lambda *s: torch.zeros((self.N, *s), device=self.dev)
         self.tgt, self.b1, self.b2, self.X, self.spin, self.side = z(28), z(3), z(3), z(len(NAMES)), z(), z()
         self.phi, self.s, self.omega, self.slow, self.net, self.far, self.body_turns = (z() for _ in range(7))
-        self.steps, self.prev = z(), z(len(ACT))
+        self.steps, self.prev, self.speed = z(), z(len(ACT)), z()
         self.reset(torch.ones(self.N, dtype=torch.bool, device=self.dev))
 
     def set_hinge(self, h: float) -> None:
@@ -73,7 +87,8 @@ class ChaplinEnv:
         f = self.env.wp.to_torch(self.env.m.dof_frictionloss)
         f[..., self.env.kv + 6 : self.env.kv + 8] = h
 
-    def _build_bank(self) -> None:
+    def build_bank(self, lo: float, hi: float) -> list[torch.Tensor]:
+        """Start states with lo to hi times the usual spin. Clobbers all worlds: call reset() afterwards."""
         mean = torch.load(self.a.controller)["mean"].to(self.dev)
         rows = []
         U = lambda s: s * (2 * torch.rand(self.N, device=self.dev, generator=self.gen) - 1)
@@ -85,12 +100,18 @@ class ChaplinEnv:
             X[:, i("omega0")] *= 1 + U(0.1)
             X[:, i("amp0")] *= 0.8 + U(0.3)
             X[:, i("s0")] += U(0.004)
+            speed = lo + (hi - lo) * torch.rand(self.N, device=self.dev, generator=self.gen)
+            X[:, i("omega0")] *= speed
+            x = dict(zip(NAMES, X.T))
+            if lo < 1:  # a slow knife only stays on the finger when it hangs from it, so start it near the bottom
+                x["com_angle"] = math.pi + U(math.pi) * torch.where(speed > 0.85, torch.ones_like(speed), 0.05 + 0.6 * speed)
             sg = torch.tensor(COMBOS, device=self.dev, dtype=torch.float32)[c]
-            tgt, ok = self.sim.start(dict(zip(NAMES, X.T)), sg[:, 0], sg[:, 1], torch.Generator(device=self.dev).manual_seed(self.a.seed + 10 + k))
+            tgt, ok = self.sim.start(x, sg[:, 0], sg[:, 1], torch.Generator(device=self.dev).manual_seed(self.a.seed + 10 + k))
             ok = ok & self.sim.track()[2]
-            rows.append([t[ok].clone() for t in (self.env.qpos, self.env.qvel, tgt, self.sim.b1, self.sim.b2, X, sg)])
-        self.bank = [torch.cat(t) for t in zip(*rows)]
-        print(f"start bank: {len(self.bank[0])} of {4 * self.N}", flush=True)
+            rows.append([t[ok].clone() for t in (self.env.qpos, self.env.qvel, tgt, self.sim.b1, self.sim.b2, X, sg, speed)])
+        bank = [torch.cat(t) for t in zip(*rows)]
+        print(f"start bank, speed {lo:.2f} to {hi:.2f}: {len(bank[0])} of {4 * self.N}", flush=True)
+        return bank
 
     def reset(self, mask: torch.Tensor) -> None:
         idx = mask.nonzero().squeeze(-1)
@@ -98,7 +119,7 @@ class ChaplinEnv:
             return
         env = self.env
         j = torch.randint(0, len(self.bank[0]), (len(idx),), device=self.dev, generator=self.gen)
-        q, v, tgt, b1, b2, X, sg = (t[j] for t in self.bank)
+        q, v, tgt, b1, b2, X, sg, self.speed[idx] = (t[j] for t in self.bank)
         env.qpos[idx], env.qvel[idx], env.qacc_warmstart[idx], env.ctrl[idx] = q, v, 0, tgt
         env.prev_action[idx] = env.ctrl_to_action(tgt)
         self.tgt[idx], self.b1[idx], self.b2[idx], self.X[idx], self.spin[idx], self.side[idx] = tgt, b1, b2, X, sg[:, 0], sg[:, 1]
@@ -148,7 +169,7 @@ class ChaplinEnv:
         self.omega = 0.8 * self.omega + 0.2 * d / self.dt
         self.slow = 0.95 * self.slow + 0.05 * d * self.spin / self.dt
         self.steps += 1
-        stalled = self.slow < MIN_SPIN
+        stalled = (self.slow < MIN_SPIN) & (self.steps > self.grace)
         term = stalled | ~on | ~torch.isfinite(env.physics()).all(-1) | (env.qvel.abs() > 1e4).any(-1)
         cause = torch.cat([stalled[:, None], self.sim.bad], -1).float().argmax(-1)
         # a second, independent count: the blade's own rotation about the finger
@@ -171,9 +192,10 @@ class ChaplinEnv:
 
 
 @torch.no_grad()
-def evaluate(e: ChaplinEnv, ac: ActorCritic | None, hinge: float, steps: int, record: int = 0) -> dict:
+def evaluate(e: ChaplinEnv, ac: ActorCritic | None, hinge: float, steps: int, record: int = 0, bank: list | None = None) -> dict:
     """Noise-free policy (or the bare controller if ac is None) from fresh starts, each world followed until its first failure."""
-    before = e.hinge
+    before, train_bank = e.hinge, e.bank
+    e.bank = bank or e.eval_bank or e.bank
     e.set_hinge(hinge)
     gen = e.gen.get_state()
     e.gen.manual_seed(12345)  # the same starts every time
@@ -204,6 +226,7 @@ def evaluate(e: ChaplinEnv, ac: ActorCritic | None, hinge: float, steps: int, re
     if record:
         out |= {"qpos": torch.stack(qpos).numpy(), "turns": turns[:record].cpu().numpy(), "life": life[:record].cpu().numpy()}
     e.set_hinge(before)
+    e.bank = train_bank
     e.reset(torch.ones(e.N, dtype=torch.bool, device=e.dev))
     return out
 
@@ -216,6 +239,8 @@ def main(a: Args) -> None:
     e = ChaplinEnv(a)
     P, N, T, dev, D = a.ppo, a.num_envs, a.horizon, e.dev, OBS_DIM + N_FEAT
     ac = ActorCritic(D, len(ACT), P).to(dev)
+    if a.init:
+        ac.load_state_dict(torch.load(a.init, map_location=dev, weights_only=False)["model"])
     opt = torch.optim.Adam(ac.parameters(), lr=P.lr)
     lr = P.lr
     log = open(out / "log.jsonl", "w")
@@ -232,7 +257,7 @@ def main(a: Args) -> None:
 
     buf = {k: torch.zeros((T, N, *s), device=dev) for k, s in (("obs", (D,)), ("act", (len(ACT),)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ()))}
     t0 = last_eval = time.time()
-    it, best, ep_turns, ep_len, forced = 0, -1.0, [], [], False
+    it, best, ep_turns, ep_len, ep_slowest, forced = 0, -1.0, [], [], [], False
     obs = e.obs()
     while (el := time.time() - t0) < 60 * a.minutes:
         with torch.no_grad():
@@ -250,6 +275,7 @@ def main(a: Args) -> None:
                 if done.any():
                     ep_turns.append(e.net[done].clone())
                     ep_len.append(e.steps[done].clone())
+                    ep_slowest.append(trunc[done & (e.speed <= e.lo + 0.1)].float())
                     e.reset(done)
                 obs = e.obs()
             last = ac.value(ac.obs_norm(obs))
@@ -287,7 +313,16 @@ def main(a: Args) -> None:
                              "std": ac.log_std.clamp(min=ac.min_log_std).exp().mean().item(), "lr": lr})
             if tr.mean() >= a.advance_turns and e.hinge > FREE:
                 e.set_hinge(max(FREE, e.hinge * a.hinge_factor))
-            ep_turns, ep_len = [], []
+            if a.entry:
+                share = torch.cat(ep_slowest)
+                share = share.mean().item() if len(share) else 0.0
+                report("entry", {"slowest_start": e.lo, "share_kept": share})
+                if share >= a.advance_share and e.lo > 0:
+                    e.lo = max(0.0, round(e.lo - a.speed_step, 3))
+                    e.bank = e.build_bank(e.lo, 1.0)
+                    e.reset(torch.ones(N, dtype=torch.bool, device=dev))
+                    obs = e.obs()
+            ep_turns, ep_len, ep_slowest = [], [], []
         if not forced and el > 60 * a.minutes * a.free_from:
             forced = True
             if e.hinge > FREE:

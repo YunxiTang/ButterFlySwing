@@ -188,6 +188,8 @@ class Chaplin:
         # the hand starts on its circle; e1 (the blade) is at angle `ang`, the centre of mass half a V further on
         ang = U(math.pi)
         th = (x["v_angle"] + U(0.05)).clamp(1.0, 2.6)
+        if "com_angle" in x:  # chosen angle of the centre of mass (pi: hanging straight down) instead of a random one
+            ang = x["com_angle"] - side * th / 2
         omega = spin * x["omega0"] * (1 + U(0.1))
         a0 = ang + side * th / 2 + spin * x["phase0"]
         q[:, env.kq + 2], q[:, env.kq + 3] = 5.0, 1.0  # knife far away while the finger is measured
