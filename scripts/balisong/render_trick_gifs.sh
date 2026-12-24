@@ -2,7 +2,7 @@
 # Render exported clips (<clips>/<name>/<name>.npz) with Blender and turn them into the GIFs of the README.
 #   BLENDER=~/opt/blender/blender scripts/balisong/render_trick_gifs.sh <clips> <out> [name ...]
 # Where the clips come from: open, close, open_rev, close_rev, rollover, flip and flip_rev from export_commanded.py,
-# hold and catch_open from export_blender.py, chaplin from play_chaplin.py + export_qpos.py.
+# hold and catch_open from export_blender.py, chaplin: the end of a clip from export_six.py.
 set -u
 clips=$1 out=$2; shift 2
 [ $# -gt 0 ] || set -- open close open_rev close_rev rollover flip flip_rev hold catch_open chaplin

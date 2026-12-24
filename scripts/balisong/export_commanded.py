@@ -1,4 +1,5 @@
-"""One rollout of the commanded policy through a fixed list of tricks, exported for blender_render.py.
+"""One rollout of the five- or six-trick policy through a fixed list of tricks, exported for blender_render.py. The chaplin
+is not one of them: see export_six.py.
 
 Many worlds do the same list; the kept one finishes it without a drop or a timeout and with the fewest steps of blade
 contact. The json also says when each command was given, for captions.
@@ -55,7 +56,8 @@ def main(a: Args) -> None:
     when = torch.full((N, K), -1, device=a.device)  # step at which each trick was finished
     qpos, cut = [env.qpos.cpu().numpy()], []
     for t in range(a.max_steps):
-        o = seq.step(ac.act(commanded_obs(seq), True))
+        x = commanded_obs(seq)
+        o = seq.step(ac.act(torch.nn.functional.pad(x, (0, ck["obs_dim"] - x.shape[1])), True))  # the six-trick policy has inputs for the chaplin, too
         qpos.append(o["final_physics"][:, : env.mj_model.nq].cpu().numpy())
         alive &= ~(o["dropped"] | (o["late"] & (n_done < K)))
         cut.append(o["cut"] & alive)
@@ -82,7 +84,7 @@ def main(a: Args) -> None:
     pos, quat, palm, knife = poses(m, geoms, traj, env.palm_id)
     np.savez_compressed(out / f"{a.clip}.npz", qpos=traj.astype(np.float32), pos=pos, quat=quat, palm=palm, knife=knife,
                         dt=np.float32(env.cfg.control_dt))
-    s = {"checkpoint": a.checkpoint, "env_steps": ck["env_steps"], "tricks": a.tricks, "skipped": a.skip, "rollouts": N,
+    s = {"checkpoint": a.checkpoint, "env_steps": ck.get("env_steps"), "tricks": a.tricks, "skipped": a.skip, "rollouts": N,
          "finished_list": all_done.float().mean().item(), "finished_and_not_dropped": good.float().mean().item(),
          "blade_contact_steps_median": n_cut[good].float().median().item(), "rollout": best,
          "clip_blade_contact_steps": int(n_cut[best]), "clip_done_at_step": when[best].tolist(), "frames": len(traj)}

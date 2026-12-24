@@ -32,6 +32,18 @@ The blade touches the hand in 0.34% of steps. The five-trick policy is slightly 
 **Whole sequences**: ten random lists of 6 to 10 tricks, each with all six and the chaplin last, 512 runs each. 98.1% finish the
 list and keep the knife orbiting for 2.5 s.
 
+**Waiting**: how often the knife is still in the hand when no new command follows a finished trick, 2048 runs each.
+
+| After | 0.5 s | 1 s | 2 s | 5 s | five-trick policy, 5 s |
+|---|---|---|---|---|---|
+| Open | 100% | 100% | 100% | 100% | 100% |
+| Reverse open | 98.1% | 95.2% | 93.6% | 92.2% | 90.1% |
+| Close | 100% | 98.8% | 29.6% | 2.6% | 99.8% |
+| Reverse close | 100% | 99.8% | 98.1% | 95.4% | 99.9% |
+| Rollover | 100% | 100% | 100% | 99.9% | 100% |
+
+So the next command has to come within about a second of a close. In training, a new command always came right away.
+
 Limits: nothing catches the knife out of the chaplin; the hand base moves faster than what we assumed an arm could follow
 (`ARM_LIMITS` in `metamotivo/envs/balisong/warp_env.py`) in 42% of the steps of the first five tricks, and this was not measured
 for the chaplin; simulation only, exact knife state, one training run.
@@ -39,7 +51,7 @@ for the chaplin; simulation only, exact knife state, one training run.
 ## Use
 
 ```bash
-# the tests above, except the sequences and the flips
+# the tests above, except the sequences, the flips and the waiting
 MUJOCO_GL=egl python -m scripts.balisong.distill_six --eval checkpoints/balisong/six_tricks/six_tricks.pt
 # ten random sequences, exported for scripts/balisong/blender_render.py
 MUJOCO_GL=egl python -m scripts.balisong.export_six --out_dir runs/six_clips
