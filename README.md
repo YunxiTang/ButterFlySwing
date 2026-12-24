@@ -37,6 +37,23 @@ Success rates are from 1024 or more simulated episodes of 3 s, and a dropped kni
 
 The reverse and rollover videos each show the best of 1024 rollouts; the reverse ones come from earlier versions of the experts. All the experts are in [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md).
 
+### In progress: the chaplin
+
+The knife orbits the index finger, with the fingertip in the V between the blade and the safe handle. It is learned backwards, from the spin towards the grip, one PPO expert per stage; these are not part of the zero-shot agent yet.
+
+| The expert starts from | Success | Expert |
+|---|---|---|
+| the knife already spinning on the finger | 98-99% | [chaplin](checkpoints/balisong/chaplin/README.md) |
+| the knife hanging on the finger for 0.4-0.8 s | 67.7% [4] | [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md) |
+| the fingertip in the V, the other fingers still gripping the safe handle | 91.6% [5] | [chaplin_release](checkpoints/balisong/chaplin_release/README.md) |
+| a normal grip | not solved | [checks so far](scripts/balisong/chaplin_pickup_check.py) |
+
+Tests last 6 s; success means still on the finger at the end, at least 1 turn/s in the second half, and no contact with the cutting edge.
+
+[4] Many of these knives fall off within a fraction of a second whatever the hand does. Right after the knife is placed on the finger, it is 99.7%.
+
+[5] For selected ways of opening the fingers, found by random search; that part (0.4 s) is not learned.
+
 ## Installation
 
 You need Linux, an NVIDIA GPU and [uv](https://docs.astral.sh/uv/getting-started/installation/).
@@ -64,6 +81,16 @@ MUJOCO_GL=egl python -m scripts.balisong.play_policy \
     --checkpoint checkpoints/balisong/ppo_experts/open.pt --out runs/open_expert.mp4
 ```
 
+Test the chaplin expert that lets go of the handle, and render its median and worst rollouts to `runs/chaplin_play`:
+
+```bash
+MUJOCO_GL=egl python -m scripts.balisong.play_chaplin \
+    --checkpoint checkpoints/balisong/chaplin_release/chaplin_release.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml
+```
+
+The chaplin scripts look for the hand model in `../third_party` by default, so they all need this `--sharpa_root` after the installation above.
+
 The zero-shot agent also needs dataset C, because it infers each trick from labelled transitions. The dataset is not in the repo, so generate it first (step 2 below):
 
 ```bash
@@ -88,6 +115,25 @@ MUJOCO_GL=egl python -m scripts.train.proprio.launch_td_jepa_balisong --datasets
 
 The closing expert must start from open grips, so training it and generating dataset C both need a start-state file. [make_start_bank.py](scripts/balisong/make_start_bank.py) builds it from the opening expert. The included experts went through several rounds of fine-tuning, listed in their [notes](checkpoints/balisong/ppo_experts/README.md).
 
+### The chaplin
+
+Everything needed to go on from the current state is in [chaplin_release](checkpoints/balisong/chaplin_release/README.md):
+
+```bash
+C=checkpoints/balisong/chaplin_release
+
+# Release expert again, from the copied swing-up expert
+python -m scripts.balisong.train_chaplin --entry --settle 0.8 --grace 2.2 --combos 0 --hinge_start 8e-4 --minutes 45 \
+    --init $C/student.pt --grips $C/releases.pt --controller checkpoints/balisong/chaplin/controller.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml --out runs/chaplin_release
+
+# Open question: from a knife that is only partly open to the start of the release, and on from there
+python -m scripts.balisong.chaplin_pickup_check --route closed --start_angle 30 --grips $C/grips.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml --out runs/chaplin_pickup/closed.pt
+python -m scripts.balisong.chaplin_pickup_check --route finish --states runs/chaplin_pickup/closed.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml
+```
+
 ## Repository layout
 
 | Path | Contents |
@@ -97,6 +143,7 @@ The closing expert must start from open grips, so training it and generating dat
 | [scripts/balisong](scripts/balisong) | expert training, data generation, playback, Blender rendering, world-model experiments |
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
 | [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | one expert per trick, with test results |
+| [checkpoints/balisong/chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md) | the chaplin experts, with test results |
 | [paper](paper) | paper draft |
 
 ## Limitations

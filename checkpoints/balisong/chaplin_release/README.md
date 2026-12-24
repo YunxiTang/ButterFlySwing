@@ -36,5 +36,6 @@ Limits: getting from an open grip to this grip is not covered; one spin directio
 simulation only. It is not a `play_policy.py` checkpoint; use:
 
 ```bash
-MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin_release/chaplin_release.pt
+MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin_release/chaplin_release.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml
 ```

@@ -28,7 +28,8 @@ orientation, one seed, simulation only. It is not a `play_policy.py` checkpoint;
 row, `1` for the third):
 
 ```bash
-MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin_entry/chaplin_entry.pt
+MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin_entry/chaplin_entry.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml
 ```
 
 Trained with `scripts/balisong/train_chaplin.py --entry --settle 0.8`; all settings are in `config.json`.

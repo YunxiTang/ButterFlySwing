@@ -20,7 +20,8 @@ Limits: every episode starts with the knife already spinning on the finger (no e
 one knife orientation, one seed, simulation only. It is not a `play_policy.py` checkpoint; use:
 
 ```bash
-MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin/chaplin.pt
+MUJOCO_GL=egl python -m scripts.balisong.play_chaplin --checkpoint checkpoints/balisong/chaplin/chaplin.pt \
+    --sharpa_root third_party/sharpa-urdf-usd-xml
 ```
 
 To retrain:
