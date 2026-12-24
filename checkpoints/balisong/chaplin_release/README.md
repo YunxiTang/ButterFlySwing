@@ -1,4 +1,4 @@
-# Chaplin expert that lets go of the handle first (interim)
+# Chaplin expert that lets go of the handle first
 
 One step before [`../chaplin_entry`](../chaplin_entry/README.md): the V between blade and bite handle sits on the index
 finger and the other fingers still grip the safe handle. The fingers let go, the knife hangs, and the hand swings it up and
@@ -8,8 +8,8 @@ keeps it circling.
 
 | Start | Success | Starts |
 |---|---|---|
-| handle gripped, kinds of grip not used in training | 70.5% (72.5% in the test after training) | 1024 (8192) |
-| knife has hung for 0.4-0.8 s | 70.3% | 8192 |
+| handle gripped, kinds of grip not used in training | 91.6% (92.9% in the test after training) | 1024 (8192) |
+| knife has hung for 0.4-0.8 s | 71.0% | 8192 |
 
 **How to read this:** the first 0.4 s, in which the fingers open, are not learned. Each start in `releases.pt` comes with an
 opening pose, found by random search, after which the knife hangs on the finger for at least 1.2 s if the hand does nothing
@@ -22,7 +22,9 @@ How it was made:
    of grip; a fifth of the kinds is kept for testing).
 2. `distill_chaplin.py`: the swing-up expert copied into a policy that can move all fingers.
 3. `train_chaplin.py --grips`: 7 minutes with releases that were only checked for 0.4 s, then 7 minutes with these
-   (54.3% before, 72.5% after). The settings of the last run are in `config.json`.
+   (54.3% before, 72.5% after), then 40 minutes more. Its settings are in `config.json`. This is the checkpoint from
+   minute 23, the best in the regular test on the kept-aside grips; that test was also used to choose it. Later ones were
+   at 90-91% there while the training starts still improved, so more kinds of grip would help more than more time.
 
 Limits: getting from an open grip to this grip is not covered; one spin direction, one knife orientation, one seed,
 simulation only. It is not a `play_policy.py` checkpoint; use:

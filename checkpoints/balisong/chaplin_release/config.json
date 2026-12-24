@@ -3,10 +3,10 @@
  "combos": [
   0
  ],
- "out": "runs/chaplin_release_firm_short",
- "minutes": 7.0,
+ "out": "runs/chaplin_release",
+ "minutes": 40.0,
  "free_from": 0.75,
- "eval_every": 99.0,
+ "eval_every": 5.0,
  "num_envs": 8192,
  "horizon": 24,
  "episode_steps": 300,
@@ -15,7 +15,7 @@
  "hinge_start": 0.0008,
  "hinge_factor": 0.7,
  "advance_turns": 4.0,
- "init": "runs/chaplin_release_short/latest.pt",
+ "init": "runs/chaplin_release_firm_short/latest.pt",
  "entry": true,
  "grace": 2.2,
  "speed_step": 0.1,
