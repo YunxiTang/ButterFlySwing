@@ -51,7 +51,7 @@ def main(a: Args) -> None:
     ck = torch.load(a.checkpoint, weights_only=False)
     cfg = json.loads((Path(a.checkpoint).parent / "config.json").read_text())
     entry = cfg.get("entry", False) if a.start_speed is None else a.start_speed < 1
-    e = ChaplinEnv(TrainArgs(entry=entry, grips=cfg.get("grips"), settle=cfg.get("settle", 0.0) if a.start_speed is None else 0.0, num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
+    e = ChaplinEnv(TrainArgs(entry=entry, grips=cfg.get("grips"), grace=cfg.get("grace", 1.5), settle=cfg.get("settle", 0.0) if a.start_speed is None else 0.0, num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
                              sharpa_root=a.sharpa_root))
     ac = ActorCritic(ck["obs_dim"], len(e.names), PPOConfig(**{**ck["ppo"], "hidden": tuple(ck["ppo"]["hidden"])})).to(e.dev)
     ac.load_state_dict(ck["model"])

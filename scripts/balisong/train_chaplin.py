@@ -11,7 +11,6 @@ finger, and has `grace` seconds to get going. The test then starts from hanging 
     ... -m scripts.balisong.train_chaplin --entry --init checkpoints/balisong/chaplin/chaplin.pt \
         --controller checkpoints/balisong/chaplin/controller.pt --combos 0 --hinge_start 8e-4 --out runs/chaplin_entry
 
-Work in progress, no working policy yet (the scripts named here may not be in the repository):
 With --grips a share of the episodes starts one step earlier: the V over the index finger, the safe handle still gripped by
 the other fingers (make_chaplin_grips.py), with a way to let go (make_chaplin_releases.py). The policy moves all fingers
 then, on top of that release; distill_chaplin.py makes the first such policy from a swing-up expert:
@@ -247,9 +246,9 @@ class ChaplinEnv:
         """Returns reward, terminated, truncated, info; the caller resets."""
         env, action = self.env, action.clamp(-1, 1)
         c = self.controller()
-        # while the fingers let go, the hand keeps almost still: only small corrections
+        # while the fingers let go, the policy keeps out: even small corrections shook some of the knives off
         letting_go = (self.grip > 1) & (self.steps * self.dt < self.grip - 1)
-        c[:, self.ids] += self.scale * action * torch.where(letting_go, 0.15, 1.0)[:, None]
+        c[:, self.ids] += self.scale * action * torch.where(letting_go, 0.0, 1.0)[:, None]
         c = torch.maximum(torch.minimum(torch.nan_to_num(c), env.act_hi), env.act_lo)
         env.ctrl[:] = c
         env.prev_action[:] = env.ctrl_to_action(c)
@@ -386,6 +385,10 @@ def main(a: Args) -> None:
     report("BASE controller only, free", evaluate(e, None, FREE, a.eval_steps))
     report("BASE controller only, stiff", evaluate(e, None, a.hinge_start, a.eval_steps))
     opt = torch.optim.Adam(ac.parameters(), lr=P.lr)
+    # With --grips the policy to start from is a sharp function of its inputs: one step of the usual size moves it a thousand
+    # times too far (KL 17 to 90) and the skill is gone. So the actor starts with tiny steps, which grow while the KL is small.
+    actor = [*ac.actor.parameters(), ac.log_std]
+    actor_opt, actor_lr = torch.optim.Adam(actor, lr=3e-6), 3e-6
     lr = P.lr
     save = lambda name, **kw: torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(P), "obs_dim": D, "hinge": e.hinge, **kw}, out / name)
 
@@ -424,8 +427,11 @@ def main(a: Args) -> None:
             adv = adv.reshape(-1)
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
         warming = bool(a.grips) and it < a.critic_first
-        if a.grips and it == a.critic_first:
-            lr = P.lr
+        if a.grips:
+            with torch.no_grad():
+                old = ac.dist(b["obs"])
+                old = torch.distributions.Normal(old.mean.clone(), old.stddev.clone())
+        kl, too_far = 0.0, False
         for _ in range(P.epochs):
             for i in torch.randperm(N * T, device=dev).chunk(P.minibatches):
                 d = ac.dist(b["obs"][i])
@@ -434,8 +440,26 @@ def main(a: Args) -> None:
                 pg = -torch.min(ratio * adv[i], ratio.clamp(1 - P.clip, 1 + P.clip) * adv[i]).mean()
                 v = ac.value(b["obs"][i])
                 vc = b["val"][i] + (v - b["val"][i]).clamp(-P.value_clip, P.value_clip)
-                loss = pg * (not warming) + P.value_coef * torch.max((v - ret[i]).pow(2), (vc - ret[i]).pow(2)).mean()
+                loss = P.value_coef * torch.max((v - ret[i]).pow(2), (vc - ret[i]).pow(2)).mean()
                 opt.zero_grad(set_to_none=True)
+                if a.grips:
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(ac.critic.parameters(), P.max_grad_norm)
+                    opt.step()  # only the critic has gradients here
+                    if warming or too_far:
+                        continue
+                    pg.backward()
+                    nn.utils.clip_grad_norm_(actor, P.max_grad_norm)
+                    actor_opt.step()
+                    with torch.no_grad():
+                        o = torch.distributions.Normal(old.mean[i], old.stddev[i])
+                        kl = torch.distributions.kl_divergence(o, ac.dist(b["obs"][i])).sum(-1).mean().item()
+                    too_far = kl > 4 * P.target_kl
+                    actor_lr = max(actor_lr / 1.5, 1e-7) if kl > 2 * P.target_kl else min(actor_lr * 1.1, 1e-3) if kl < P.target_kl / 2 else actor_lr
+                    for g in actor_opt.param_groups:
+                        g["lr"] = actor_lr
+                    continue
+                loss = pg + loss
                 loss.backward()
                 nn.utils.clip_grad_norm_(ac.parameters(), P.max_grad_norm)
                 opt.step()
@@ -448,7 +472,7 @@ def main(a: Args) -> None:
             tr, ln = torch.cat(ep_turns), torch.cat(ep_len)
             report("train", {"min": el / 60, "iter": it, "Msteps": it * N * T / 1e6, "hinge": e.hinge, "episode_turns": tr.mean().item(),
                              "episode_s": ln.mean().item() * e.dt, "full_episodes": (ln >= a.episode_steps).float().mean().item(),
-                             "std": ac.log_std.clamp(min=ac.min_log_std).exp().mean().item(), "lr": lr})
+                             "std": ac.log_std.clamp(min=ac.min_log_std).exp().mean().item(), "lr_e6": 1e6 * (actor_lr if a.grips else lr), "kl": kl})
             if tr.mean() >= a.advance_turns and e.hinge > FREE:
                 e.set_hinge(max(FREE, e.hinge * a.hinge_factor))
             if a.entry:
@@ -482,6 +506,8 @@ def main(a: Args) -> None:
 
     r = evaluate(e, ac, FREE, a.eval_steps)
     report("EVAL free, final", r)
+    if a.grips:
+        report("EVAL hanging start, final", evaluate(e, ac, FREE, a.eval_steps, bank=e.hang_bank))
     if r["mean_turns"] > best:
         save("best_free.pt", eval=r)
     save("latest.pt")
