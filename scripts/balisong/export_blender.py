@@ -29,6 +29,7 @@ from scripts.balisong.play_zero_shot import load_transitions
 
 # clip name -> (eval task, start set)
 CLIPS = {
+    "hold": ("hold", "rest_closed"),  # knife kept in the hand; the agent mostly opens it first
     "open": ("open", "rest_closed"),  # closed knife resting on the palm -> both handles open
     "catch_open": ("open", "air"),  # knife tossed above the hand -> caught and opened
     "close": ("close", "open_expert"),  # open knife held in the hand -> closed
@@ -159,6 +160,8 @@ def main(a: Args) -> None:
             qpos[t] = np.where(k[:, None], inf["final_physics"][:, :nq].cpu().numpy(), qpos[t - 1])
             alive &= ~(term | trunc)
         ok = (first_succ >= a.min_success_step) & ~dropped
+        if name == "hold":  # held from the first step on
+            ok = (first_succ >= 0) & ~dropped
         if start == "air":  # a real catch: the knife starts closed (or nearly) and off the hand
             ok &= start_closed
         # flips: more half-flips first (a blade graze of a step or two does not show), else cleanest then best reward

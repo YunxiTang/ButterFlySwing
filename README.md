@@ -1,12 +1,12 @@
 # ButterFlySwing
 
-**One policy that does butterfly-knife (balisong) tricks with a simulated robotic hand, asked for each trick only by its reward function.**
+**A simulated robotic hand that does butterfly-knife (balisong) tricks: one policy for all of them, and an agent that is asked for a trick only by its reward function.**
 
 ![Repeated zero-shot flips](media/flip.gif)
 
 A 22-joint [Sharpa Wave hand](https://github.com/sharpa-robotics/sharpa-urdf-usd-xml) on a six-axis floating base handles a knife with two free hinges. The hand can move the hinges only through contact and inertia, and it must keep off the blade. Everything runs in simulation, in [MuJoCo Warp](https://github.com/google-deepmind/mujoco_warp).
 
-How it works:
+How the zero-shot agent works:
 
 1. **Experts.** PPO trains one policy per trick, such as opening and closing.
 2. **Data.** The experts are rolled out with noise and chained (open, close, open, ...), giving 5.9 million transitions without reward labels.
@@ -15,44 +15,62 @@ How it works:
 
 ## Supported tricks
 
-| Trick | Starts from | Zero-shot agent | PPO expert | Task name | Video |
-|---|---|---|---|---|---|
-| Hold | knife on the palm | 97.8% | - | `hold` | |
-| Open | closed knife at rest | 99.4% | 99.6% | `open` | |
-| Catch and open | knife in the air, handles at random angles | 35.7% | 46.4% | `open` | |
-| Close | open knife in the hand | 88.8% | 89.7% | `close` | |
-| Repeated flips (at least 2 half-flips in 3 s) | closed knife at rest | 94.8% | 4.4% [1] | `flip` | [12 s of flips](media/blender_long/studio/flip_long_small.mp4) |
-| Reverse open (the knife rolls the other way) | closed knife at rest | not trained yet | 99.1% | `open_rev` | [slow motion](media/blender_rev/open_rev.mp4) |
-| Reverse close | open knife in the hand, after a reverse open | not trained yet | 97.3% | `close_rev` | [slow motion](media/blender_rev/close_rev.mp4) |
-| Continuous reverse flips (at least 2 half-flips in 3 s) | closed knife at rest | not trained yet | 90.4% [2] | `open_rev_chain` + `close_rev` | [6 s of flips](media/blender_rev/flip_rev_small.mp4) |
-| Rollover (the open knife spins about its long axis in the fingers, at least one full turn) | open knife in the hand | not trained yet | 99.6% [3] | `rollover` | [slow motion](media/blender_rev/rollover.mp4) |
+All of them are in simulation, and the GIFs are slowed down (tricks 4x, flips and chaplin 2x, catch about 3x).
 
-Success rates are from 1024 or more simulated episodes of 3 s, and a dropped knife does not count as a success.
+### One policy, five tricks
 
-[1] Measured on the flip expert's mixed training starts, not only from rest.
+One policy is told which trick to do and can chain them in any order that makes sense: a closed knife is opened, an open one closed or rolled.
 
-[2] Two experts handing over to each other ([chain_experts.py](scripts/balisong/chain_experts.py)). Over 6 s they average 7.0 half-flips and drop the knife in 15.5% of episodes; the usual pair averages 9.6 and drops it in 14.5%.
+| | Trick | Starts from | Success [1] | Expert alone [2] |
+|---|---|---|---|---|
+| ![Open](media/tricks/open.gif) | **Open** (`open`) | closed knife | 99.6% from rest, 100% after a trick | 99.6% |
+| ![Close](media/tricks/close.gif) | **Close** (`close`) | open knife | 99.9-100% | 89.7% |
+| ![Reverse open](media/tricks/open_rev.gif) | **Reverse open** (`open_rev`): the knife rolls the other way | closed knife | 99.5% from rest, 100% after a trick | 99.1% |
+| ![Reverse close](media/tricks/close_rev.gif) | **Reverse close** (`close_rev`): the knife rolls the other way | open knife | 100% | 97.3% |
+| ![Rollover](media/tricks/rollover.gif) | **Rollover** (`rollover`): the open knife spins about its long axis in the fingers | open knife | 100% (two full turns) | 99.6% (one full turn) |
+| ![Flips](media/tricks/flip.gif) | **Flips**: open and close in turn | closed knife at rest | 99.9% (3 x open and close) | 93.9% (2 half-flips) |
+| ![Reverse flips](media/tricks/flip_rev.gif) | **Reverse flips**: reverse open and reverse close in turn | closed knife at rest | 99.2% (3 x open and close) | 90.4% (2 half-flips) |
 
-[3] Taking over from either opening expert. The typical 3 s episode has 19 full turns, and 0.3% of episodes end in a drop.
+Longer videos: [all five tricks in one go](media/blender_rev/all_tricks.mp4) (an earlier version of the policy), [12 s of flips](media/blender_long/studio/flip_long_small.mp4) (zero-shot agent), [6 s of reverse flips](media/blender_rev/flip_rev_small.mp4) (two experts).
 
-The reverse and rollover videos each show the best of 1024 rollouts; the reverse ones come from earlier versions of the experts. All the experts are in [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md).
+[1] The trick is finished, turned the right way, and its end state held for 0.1 s, in random sequences of tricks; flips: 1024 runs of six half-flips without a drop. The policy then expects the next command: made to wait after a reverse open, it sometimes loses the knife. It was trained by imitating the experts ([distill_commanded.py](scripts/balisong/distill_commanded.py)), then with PPO ([ppo_commanded.py](scripts/balisong/ppo_commanded.py)). The policy and its full test are in [checkpoints/balisong/five_tricks](checkpoints/balisong/five_tricks/README.md).
+
+[2] One PPO expert per trick (two for the flips), in 3 s episodes, a longer and so harder test than [1]. A dropped knife never counts as a success. The experts are in [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md).
+
+### Zero-shot agent
+
+The TD-JEPA agent gets each trick only as a reward function. It knows the usual tricks so far; the reverse ones and the rollover are not in its training data yet.
+
+| | Trick | Starts from | Success in 3 s |
+|---|---|---|---|
+| ![Hold](media/tricks/hold.gif) | **Hold** (`hold`): keep the knife in the hand; it usually opens it first | knife on the palm | 97.8% |
+| ![Catch and open](media/tricks/catch_open.gif) | **Catch and open** (`open`) | knife in the air, handles at random angles | 35.7% (expert: 46.4%) |
+| as above | **Open** (`open`) | closed knife at rest | 99.4% |
+| as above | **Close** (`close`) | open knife in the hand | 88.8% |
+| [video above](media/flip.gif) | **Flips** (`flip`): at least 2 half-flips | closed knife at rest | 94.8% |
+
+The catch is a rare good one: most starts of this test are already partly open, and few catches of a closed knife work.
 
 ### In progress: the chaplin
 
-The knife orbits the index finger, with the fingertip in the V between the blade and the safe handle. It is learned backwards, from the spin towards the grip, one PPO expert per stage; these are not part of the zero-shot agent yet.
+| | The knife orbits the index finger |
+|---|---|
+| ![Chaplin](media/tricks/chaplin.gif) | The fingertip sits in the V between the blade and the safe handle. The GIF shows the median of 256 tests: the fingers let go of the handle, the knife hangs, and the hand swings it up; it goes on for about 24 turns in 6 s. |
+
+It is learned backwards, from the spin towards the grip, one PPO expert per stage. These experts are separate from the policies above, and the start from a normal grip is still missing.
 
 | The expert starts from | Success | Expert |
 |---|---|---|
 | the knife already spinning on the finger | 98-99% | [chaplin](checkpoints/balisong/chaplin/README.md) |
-| the knife hanging on the finger for 0.4-0.8 s | 67.7% [4] | [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md) |
-| the fingertip in the V, the other fingers still gripping the safe handle | 91.6% [5] | [chaplin_release](checkpoints/balisong/chaplin_release/README.md) |
+| the knife hanging on the finger for 0.4-0.8 s | 67.7% [3] | [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md) |
+| the fingertip in the V, the other fingers still gripping the safe handle | 91.6% [4] | [chaplin_release](checkpoints/balisong/chaplin_release/README.md) |
 | a normal grip | not solved | [checks so far](scripts/balisong/chaplin_pickup_check.py) |
 
 Tests last 6 s; success means still on the finger at the end, at least 1 turn/s in the second half, and no contact with the cutting edge.
 
-[4] Many of these knives fall off within a fraction of a second whatever the hand does. Right after the knife is placed on the finger, it is 99.7%.
+[3] Many of these knives fall off within a fraction of a second whatever the hand does. Right after the knife is placed on the finger, it is 99.7%.
 
-[5] For selected ways of opening the fingers, found by random search; that part (0.4 s) is not learned.
+[4] For selected ways of opening the fingers, found by random search; that part (0.4 s) is not learned.
 
 ## Installation
 
@@ -72,6 +90,12 @@ Look at the scene in the MuJoCo viewer:
 
 ```bash
 python -m scripts.balisong.view_scene --knife_state open
+```
+
+Test the five-trick policy on random sequences of tricks:
+
+```bash
+MUJOCO_GL=egl python -m scripts.balisong.distill_commanded --eval checkpoints/balisong/five_tricks/five_tricks.pt --device cuda:0
 ```
 
 Render the opening expert to a slow-motion video. The checkpoint is included:
@@ -141,6 +165,7 @@ python -m scripts.balisong.chaplin_pickup_check --route finish --states runs/cha
 | [metamotivo/envs/balisong](metamotivo/envs/balisong) | hand and knife model, GPU environment, tasks and rewards |
 | [metamotivo/evaluations/balisong.py](metamotivo/evaluations/balisong.py) | zero-shot evaluation and trick rewards |
 | [scripts/balisong](scripts/balisong) | expert training, data generation, playback, Blender rendering, world-model experiments |
+| [checkpoints/balisong/five_tricks](checkpoints/balisong/five_tricks/README.md) | the five-trick policy, with test results |
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
 | [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | one expert per trick, with test results |
 | [checkpoints/balisong/chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md) | the chaplin experts, with test results |

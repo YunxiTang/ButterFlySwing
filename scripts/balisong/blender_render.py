@@ -52,6 +52,7 @@ def parse() -> argparse.Namespace:
     p.add_argument("--preset", choices=["default", *PRESETS], default="default",
                    help="lighting preset from blender_lighting.py; default = the dome + soft key set")
     p.add_argument("--preset_scale", type=float, default=1.0, help="scale the preset's light positions")
+    p.add_argument("--plain", action="store_true", help="no vignette and film grain (grain makes GIFs 3x larger)")
     p.add_argument("--preview", action="store_true")
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     return p.parse_args(argv)
@@ -552,7 +553,7 @@ def main() -> None:
     frames.mkdir(exist_ok=True)
     r.filepath = str(frames / "f_")
     bpy.ops.render.render(animation=True)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", "vignette=angle=PI/4.5,noise=alls=3:allf=t",
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", "null" if a.plain else "vignette=angle=PI/4.5,noise=alls=3:allf=t",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "slow", str(out)], check=True)
     shutil.rmtree(frames)  # the frames are in the video now
     print("saved", out, flush=True)

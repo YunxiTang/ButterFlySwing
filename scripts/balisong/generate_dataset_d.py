@@ -41,7 +41,7 @@ SETTLED = 10  # steps of success after which a trick counts as finished
 class Args:
     out_dir: str = "datasets/balisong_d/buffer"
     num_transitions: int = 5_000_000
-    checkpoint: str = "runs/commanded/ppo3/checkpoint_latest.pt"
+    checkpoint: str = "checkpoints/balisong/five_tricks/five_tricks.pt"
     p_unified: float = 0.8
     p_clean: float = 0.15  # share of episodes without noise
     noise_hi: float = 0.3  # the others: action noise std drawn from U(0, noise_hi)

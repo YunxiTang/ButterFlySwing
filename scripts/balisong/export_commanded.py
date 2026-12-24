@@ -30,6 +30,7 @@ class Args:
     tricks: tuple[str, ...] = ("open", "close", "open_rev", "close_rev", "open", "rollover", "close")
     num_rollouts: int = 2048
     max_steps: int = 700
+    skip: int = 0  # do these first tricks, but leave them out of the clip (closing needs an open knife)
     tail_steps: int = 40  # keep this many steps after the last trick
     device: str = "cuda:1"
     seed: int = 77
@@ -71,7 +72,8 @@ def main(a: Args) -> None:
     n_cut = (cut & (steps < end)).sum(0)
     best = int((good.float() * 1e6 - 1e3 * n_cut - when[:, -1]).argmax())
     assert good[best], "no rollout finished the list"
-    traj = qpos[: int(end[best]) + 1, best]
+    first = int(when[best, a.skip - 1]) if a.skip else 0
+    traj = qpos[first : int(end[best]) + 1, best]
     m = env.mj_model
     geoms = visual_geoms(m)
     arrays, info = geom_export(m, geoms)
@@ -80,7 +82,7 @@ def main(a: Args) -> None:
     pos, quat, palm, knife = poses(m, geoms, traj, env.palm_id)
     np.savez_compressed(out / f"{a.clip}.npz", qpos=traj.astype(np.float32), pos=pos, quat=quat, palm=palm, knife=knife,
                         dt=np.float32(env.cfg.control_dt))
-    s = {"checkpoint": a.checkpoint, "env_steps": ck["env_steps"], "tricks": a.tricks, "rollouts": N,
+    s = {"checkpoint": a.checkpoint, "env_steps": ck["env_steps"], "tricks": a.tricks, "skipped": a.skip, "rollouts": N,
          "finished_list": all_done.float().mean().item(), "finished_and_not_dropped": good.float().mean().item(),
          "blade_contact_steps_median": n_cut[good].float().median().item(), "rollout": best,
          "clip_blade_contact_steps": int(n_cut[best]), "clip_done_at_step": when[best].tolist(), "frames": len(traj)}
