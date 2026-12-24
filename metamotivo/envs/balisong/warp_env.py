@@ -31,6 +31,11 @@ from .knife import BalisongParams
 from .scene import KNIFE_PREFIX, build_scene
 
 PALM_BODY = "right_hand_C_MC"
+THUMB_BODIES = ("right_thumb_PP", "right_thumb_DP")  # proximal and distal phalanx, both along their own +x
+THUMB_TIP = 0.034  # m, from the distal phalanx's origin to the end of the thumb
+INDEX_BODIES = ("right_index_PP", "right_index_DP")
+INDEX_TIP = 0.030
+SPINE_Y = 0.008  # m, knife frame: blade contacts above this are on the (blunt) spine; the blade reaches 0.0125
 N_HAND = 28
 OBS_LAYOUT = {
     "hand_qpos": 28,
@@ -57,6 +62,26 @@ def blade_and_hand_geoms(mjm: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray]:
     is_blade = np.array([g in blade for g in range(mjm.ngeom)])
     is_hand = (mjm.body_rootid[mjm.geom_bodyid] == hand_root) & collides
     return is_blade, is_hand
+
+
+# what the arm carrying the hand can do: speed (m/s), acceleration (m/s^2), turning speed (rad/s) and its rate (rad/s^2)
+ARM_LIMITS = (1.7, 13.0, 2.5, 25.0)
+BASE_LAG = (0.11,) * 3 + (0.186,) * 3  # s, damping / stiffness of the base's actuators: targets lead the planned motion by this
+
+
+def limit_base(x: torch.Tensor, v: torch.Tensor, goal: torch.Tensor, share: float, dt: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """One step of the planned base motion (N, 6) towards its goal within `share` of the arm's speed and acceleration."""
+    out = []
+    for i in range(2):
+        j = slice(3 * i, 3 * i + 3)
+        vm, am = ARM_LIMITS[2 * i] * share, ARM_LIMITS[2 * i + 1] * share
+        d = goal[:, j] - x[:, j]
+        r = d.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+        want = d / r * torch.minimum((2 * 0.8 * am * r).sqrt(), r / (2 * dt)).clamp(max=vm)
+        dv = want - v[:, j]
+        out.append(v[:, j] + dv * (am * dt / dv.norm(dim=-1, keepdim=True).clamp(min=1e-9)).clamp(max=1))
+    v = torch.cat(out, -1)
+    return x + v * dt, v
 
 
 @dataclasses.dataclass
@@ -101,6 +126,9 @@ class BalisongEnvConfig:
     episode_steps: int = 300  # 3 s
     base_trans_range: float = 0.06
     base_rot_range: float = 1.0
+    # > 0: the hand's base cannot be moved faster than this share of what a robot arm can do (ARM_LIMITS). The base part of
+    # an action is then the place to go to, and the simulator plans the motion there
+    arm_share: float = 0.0
     # knife counts as dropped when it is this far below the palm or this far away from it
     drop_below: float = 0.06
     drop_distance: float = 0.25
@@ -191,9 +219,14 @@ class BalisongWarpEnv:
         self.xpos, self.xquat = t(d.xpos), t(d.xquat)
         self.qacc_warmstart, self.time = t(d.qacc_warmstart), t(d.time)
         self.contact_dist, self.contact_geom, self.contact_world = t(d.contact.dist), t(d.contact.geom), t(d.contact.worldid)
+        self.contact_pos = t(d.contact.pos)
         self.nacon = t(d.nacon)
 
         self.prev_action = torch.zeros((N, N_HAND), device=self.device)
+        self.prev_wrist_vel = torch.zeros((N, 6), device=self.device)
+        self.base_x, self.base_v = torch.zeros((N, 6), device=self.device), torch.zeros((N, 6), device=self.device)  # planned (arm_share)
+        self.base_lag = torch.tensor(BASE_LAG, device=self.device)
+        self.bank_index = torch.zeros(N, dtype=torch.long, device=self.device)  # the bank state each world started from
         self.reward_fn = None  # optional callable(knife_state dict, action) -> (N,) reward, see rewards.py
         self.step_count = torch.zeros(N, dtype=torch.long, device=self.device)
 
@@ -224,6 +257,9 @@ class BalisongWarpEnv:
         self.palm_id = mjm.body(PALM_BODY).id
         self.knife_body_id = mjm.body(KNIFE_PREFIX + "balisong").id
         self.hand_root_id = mjm.body(PALM_BODY).rootid
+        self.thumb_ids = [mjm.body(THUMB_BODIES[0]).id, mjm.body(THUMB_BODIES[1]).id]
+        self.index_ids = [mjm.body(INDEX_BODIES[0]).id, mjm.body(INDEX_BODIES[1]).id]
+        self.tip_geom = mjm.geom(KNIFE_PREFIX + "blade_tip").id
 
         # actuator -> joint qpos address; actions are ordered like the actuators
         jnt = mjm.actuator_trnid[:, 0]
@@ -367,6 +403,8 @@ class BalisongWarpEnv:
         idx = mask.nonzero().squeeze(-1)
         self.qpos[idx] = qpos
         self.qvel[idx] = qvel
+        self.prev_wrist_vel[idx] = self.qvel[idx, :6]
+        self.base_x[idx], self.base_v[idx] = self.qpos[idx, :6], self.qvel[idx, :6]
         self.qacc_warmstart[idx] = 0
         self.time[idx] = 0
         self.ctrl[idx] = act_targets
@@ -383,10 +421,16 @@ class BalisongWarpEnv:
         if n == 0:
             return self.observe()
         j = torch.randint(0, len(self.bank_qpos), (n,), device=self.device, generator=self.gen)
+        self.bank_index[mask] = j
         obs = self.reset_to(mask, self.bank_qpos[j], self.bank_qvel[j], self.bank_act[j])
         if self.reward_fn is not None and hasattr(self.reward_fn, "on_reset"):  # e.g. clear per-episode memory
-            pos, rot, _, _, hinge, _ = self.knife_in_palm()
-            self.reward_fn.on_reset(None if full else mask, {"pos": pos, "rot": rot, "hinge": hinge})
+            pos, rot, _, angvel, hinge, _ = self.knife_in_palm()
+            s = {"pos": pos, "rot": rot, "hinge": hinge, "angvel": angvel, "thumb": self.thumb_in_palm(),
+                 "index": self.index_in_palm(), "palm_rot": self.palm_frame()[2]}
+            if getattr(self, "bank_net", None) is not None:  # how far each start has already turned (thumb_rollover)
+                s["start_net"] = torch.zeros(self.num_envs, 5, device=self.device)
+                s["start_net"][mask] = self.bank_net[j]
+            self.reward_fn.on_reset(None if full else mask, s)
         return obs
 
     def _sample_knife_local(self, mode: torch.Tensor):
@@ -441,6 +485,30 @@ class BalisongWarpEnv:
         cut &= self.contact_dist[:n] < 0
         return out.index_add_(0, self.contact_world[:n].long(), cut.float())
 
+    def edge_contacts(self) -> torch.Tensor:
+        """(N,) like blade_contacts, but without those on the blade's spine, which tricks such as the chaplin rest on."""
+        out = torch.zeros(self.num_envs, device=self.device)
+        n = int(self.nacon[0].item())
+        if n == 0:
+            return out
+        g, w = self.contact_geom[:n].long(), self.contact_world[:n].long()
+        cut = (self.blade_geom[g[:, 0]] & self.hand_geom[g[:, 1]]) | (self.hand_geom[g[:, 0]] & self.blade_geom[g[:, 1]])
+        q = self.qpos[w]
+        y_axis = quat_to_mat(q[:, self.kq + 3 : self.kq + 7])[:, :, 1]
+        y = ((self.contact_pos[:n].reshape(n, 3) - q[:, self.kq : self.kq + 3]) * y_axis).sum(-1)
+        spine = (y > SPINE_Y) & (g != self.tip_geom).all(-1)
+        return out.index_add_(0, w, (cut & ~spine & (self.contact_dist[:n] < 0)).float())
+
+    def knife_touch(self) -> torch.Tensor:
+        """(N,) 1 while any part of the knife touches the hand; 0 in free flight."""
+        out = torch.zeros(self.num_envs, device=self.device)
+        n = int(self.nacon[0].item())
+        if n == 0:
+            return out
+        g = self.contact_geom[:n].long()
+        k = (self.knife_geom[g[:, 0]] & self.hand_geom[g[:, 1]]) | (self.hand_geom[g[:, 0]] & self.knife_geom[g[:, 1]])
+        return (out.index_add_(0, self.contact_world[:n].long(), (k & (self.contact_dist[:n] < 0)).float()) > 0).float()
+
     def finger_wedge(self) -> torch.Tensor:
         """(N,) 1 where one finger link touches both handles at once (e.g. the index finger wedged between
         two nearly open handles, the open expert's main air-start stall)."""
@@ -478,6 +546,19 @@ class BalisongWarpEnv:
         hinge_vel = self.qvel[:, self.kv + 6 : self.kv + 8]
         return k_pos, k_rot, k_linvel, k_angvel, hinge, hinge_vel
 
+    def finger_in_palm(self, ids: list[int], tip_len: float) -> torch.Tensor:
+        """(N, 2, 3) a finger as one segment, base of the proximal phalanx to the tip, in the palm frame."""
+        p, _, R = self.palm_frame()
+        base, end = ids
+        tip = self.xpos[:, end] + tip_len * quat_to_mat(self.xquat[:, end])[:, :, 0]
+        return torch.stack([(R.transpose(-1, -2) @ (x - p)[..., None]).squeeze(-1) for x in (self.xpos[:, base], tip)], 1)
+
+    def thumb_in_palm(self) -> torch.Tensor:
+        return self.finger_in_palm(self.thumb_ids, THUMB_TIP)
+
+    def index_in_palm(self) -> torch.Tensor:
+        return self.finger_in_palm(self.index_ids, INDEX_TIP)
+
     def knife_state(self) -> dict[str, torch.Tensor]:
         """Palm-frame knife state in the format of rewards.py (same as knife_state_from_physics)."""
         pos, rot, linvel, angvel, hinge, hinge_vel = self.knife_in_palm()
@@ -490,6 +571,11 @@ class BalisongWarpEnv:
             "hinge_vel": hinge_vel,
             "blade_contact": self.blade_contacts(),
             "finger_wedge": self.finger_wedge(),
+            "thumb": self.thumb_in_palm(),
+            "index": self.index_in_palm(),
+            "edge_contact": self.edge_contacts(),
+            "touch": self.knife_touch(),
+            "palm_rot": self.palm_frame()[2],  # palm frame -> world
         }
 
     def observe(self) -> torch.Tensor:
@@ -515,6 +601,9 @@ class BalisongWarpEnv:
         """Returns obs, terminated, truncated, info. Done worlds are reset; info holds their final obs/physics."""
         action = action.clamp(-1, 1)
         self.ctrl[:] = self.action_to_ctrl(action)
+        if self.cfg.arm_share > 0:
+            self.base_x, self.base_v = limit_base(self.base_x, self.base_v, self.ctrl[:, :6], self.cfg.arm_share, self.cfg.control_dt)
+            self.ctrl[:, :6] = torch.minimum(torch.maximum(self.base_x + self.base_lag * self.base_v, self.act_lo[:6]), self.act_hi[:6])
         self.prev_action[:] = action
         torch.cuda.synchronize(self.device)
         self.wp.capture_launch(self._step_graph)
@@ -532,6 +621,10 @@ class BalisongWarpEnv:
         info = {"final_obs": obs.clone(), "final_physics": physics, "unstable": unstable, "dropped": dropped}
         if self.reward_fn is not None:  # evaluated on the pre-reset state of every world
             state = self.knife_state()
+            # the hand's base (x, y, z, roll, pitch, yaw): what a robot arm would have to do
+            state["wrist_vel"] = self.qvel[:, :6].clone()
+            state["wrist_acc"] = (state["wrist_vel"] - self.prev_wrist_vel) / self.cfg.control_dt
+            self.prev_wrist_vel = state["wrist_vel"].clone()
             info["reward"] = torch.nan_to_num(self.reward_fn(state, action), nan=0.0)
             # cloned: hinge entries are views into qpos, which the reset below overwrites; the reward hook
             # may have added keys (e.g. "half_flips")

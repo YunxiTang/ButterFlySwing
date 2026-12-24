@@ -17,10 +17,11 @@ from typing import Callable
 
 import torch
 
-from .rewards import cut, held, r_open
+from .rewards import WRIST_LIMITS, cut, held, r_open, wrist_excess
 from .warp_env import ResetConfig
 
 State = dict[str, torch.Tensor]
+HANDLE_SIDE = (-1.0, 1.0)  # which way (knife +y / -y) the bite / safe handle swings from closed
 
 
 @dataclasses.dataclass
@@ -31,6 +32,9 @@ class TaskSpec:
     hold_weight: float = 0.2  # dense "keep the knife in the hand" term, so dropping is always worse
     action_rate_penalty: float = 0.02  # * mean squared change of the action between steps
     cut_penalty: float = 1.0  # per step in which the blade touches the hand (as large as the open bonus)
+    spine_ok: bool = False  # the cut penalty leaves out contacts on the blade's blunt spine
+    wrist_penalty: float = 0.0  # * how far the hand's base moves beyond wrist_limits (rewards.wrist_excess)
+    wrist_limits: tuple[float, float, float, float] = WRIST_LIMITS
     # one-off penalty when the knife is dropped (episode terminates); without it, once penalties make the
     # expected future reward negative, dropping the knife early becomes the best way to end the episode
     drop_penalty: float = 20.0
@@ -381,6 +385,252 @@ class RolloverTracker:
                             ((self.far - self.net.abs()) / math.pi).clamp(0, 2)], -1)
 
 
+def around_thumb(s: State, finger: str = "thumb") -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Where the knife is relative to the thumb: thumb direction u (N, 3), distance of the pivot from the thumb's axis,
+    how far along the thumb the pivot is (0 base, 1 tip), and |cos| between u and the knife's hinge axis. `finger` = "index" for
+    the same about the index finger."""
+    a, b = s[finger][:, 0], s[finger][:, 1]
+    u = b - a
+    length = u.norm(dim=-1, keepdim=True)
+    u = u / length
+    d = s["pos"] - a
+    along = (d * u).sum(-1, keepdim=True)
+    return u, (d - along * u).norm(dim=-1), (along / length).squeeze(-1), (u * s["rot"][..., :, 2]).sum(-1).abs()
+
+
+class ThumbRolloverTracker:
+    """Thumb rollover: the knife goes round the thumb and is caught open again.
+
+    A pass counts while the thumb goes through the plane the knife turns in: hinge axis roughly along the thumb, pivot
+    within `radius` of the thumb's axis and between its base and its tip. A pass starts with the knife on the thumb, and
+    its hinge axis at that moment (palm frame) is the axis of the pass. The memory is how far the blade's direction has
+    swung round that fixed axis, either way. A pass is lost once the knife has been off the thumb for `grace` steps, has
+    turned more than `max_air` in total while off it, or its hinge axis has tipped more than 45 deg from the pass's axis.
+    (Adding up the rotation about the thumb instead was farmed: rolls about the knife's long axis and wobbles summed to
+    270 deg while the blade swung by only 35.)
+      * `credit` (training only): a knife that starts on the thumb already turning gets a random part of the pass, up to
+        this share, as already done, so that finishing one can be learned before a whole one works. Such a rollover
+        counts in s["turns"] but not in s["earned"]
+      * paid once per rollover, for new ground only: bringing the knife to the thumb (`approach`), turning about it up
+        to `turn` (`weight`), and opening the knife again after that (`reopen`)
+      * `bonus` once the knife is open, held and off the blade after a full pass; then the next rollover can start
+    Adds s["turns"] (rollovers finished), s["net_turn"] (rad) and s["on_thumb"].
+    """
+
+    feature_dim = 5  # net turn of this pass, furthest so far, pass complete, on the thumb, distance from the thumb
+
+    def __init__(self, turn: float = math.radians(270.0), radius: float = 0.05, grace: int = 8, approach: float = 3.0,
+                 weight: float = 20.0, reopen: float = 5.0, bonus: float = 15.0,
+                 max_air: float = math.radians(90.0), finger: str = "thumb"):
+        self.finger = finger  # "index": the chaplin, see TASKS["chaplin"]
+        self.turn, self.radius, self.grace, self.max_air = turn, radius, grace, max_air
+        self.w_approach, self.w_turn, self.w_reopen, self.bonus = approach, weight, reopen, bonus
+        self.credit = 0.0
+        self.R = None
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        names = ("net", "far", "near", "opened", "full", "off", "turns", "on", "dist", "given", "earned",
+                 "going", "air")  # a pass is under way; turn made off the thumb in it
+        if self.R is None or mask is None:
+            self.R, self.axis = s["rot"].clone(), s["rot"][..., :, 2].clone()
+            for n in names:
+                setattr(self, n, torch.zeros(len(self.R), device=self.R.device))
+        else:
+            self.R[mask], self.axis[mask] = s["rot"][mask], s["rot"][mask][..., :, 2]
+            for n in names:
+                getattr(self, n)[mask] = 0
+        if self.credit > 0:
+            u, dist, along, align = around_thumb(s, self.finger)
+            spin = (s["angvel"] * u).sum(-1)
+            m = self._on(dist, along, align) & (spin.abs() > 2.0)
+            if mask is not None:
+                m &= mask
+            part = self.turn * self.credit * torch.rand(len(m), device=m.device)
+            sign = spin.sign()
+            if "start_net" in s:  # the start's own pass so far (see pass_state) instead of a random part of one
+                p = s["start_net"]
+                m = p[:, 0] != 0 if mask is None else mask & (p[:, 0] != 0)
+                part, sign = p[:, 0].abs().clamp(max=self.turn), p[:, 0].sign()
+                self.axis = torch.where(m[:, None], p[:, 1:4], self.axis)
+                self.air = torch.where(m, p[:, 4], self.air)
+            self.going = torch.where(m, torch.ones_like(part), self.going)
+            self.net = torch.where(m, part * sign, self.net)
+            self.far = torch.where(m, part, self.far)
+            self.given = torch.where(m, torch.ones_like(part), self.given)
+            self.full = torch.where(m & (part >= self.turn), torch.ones_like(part), self.full)
+
+    def pass_state(self) -> torch.Tensor:
+        """The current pass, (N, 5): net turn, its axis, turn made off the thumb. For start banks (key "net")."""
+        return torch.cat([(self.net * self.going)[:, None], self.axis, self.air[:, None]], -1)
+
+    def _on(self, dist, along, align) -> torch.Tensor:
+        return (dist < self.radius) & (along > 0.1) & (along < 1.0) & (align > 0.7)
+
+    def __call__(self, s: State) -> torch.Tensor:
+        _, dist, along, align = around_thumb(s, self.finger)
+        self.dist = dist
+        x0, x, z, n = self.R[..., :, 0], s["rot"][..., :, 0], s["rot"][..., :, 2], self.axis
+        self.R = s["rot"].clone()
+        # how far the blade's direction swung round the axis of the pass in this step
+        step = torch.atan2((n * torch.linalg.cross(x0, x)).sum(-1), (x0 * x).sum(-1) - (x0 * n).sum(-1) * (x * n).sum(-1))
+        on = self._on(dist, along, align)
+        self.on = on.float()
+        self.off = torch.where(on, 0.0, self.off + 1)
+        air = self.air + step.abs() * ~on
+        # a short hop off the thumb belongs to the pass
+        touring = (self.going > 0) & (self.off < self.grace) & (air < self.max_air) & ((z * n).sum(-1) > 0.7)
+        self.net, self.air = torch.where(touring, self.net + step, 0.0), air * touring
+        start = on & ~touring
+        self.axis = torch.where(start[:, None], z, n)
+        self.going = (touring | start).float()
+        lost = (self.given > 0) & ~touring & (self.full == 0)  # a lost pass also loses its head start
+        self.given, self.far = self.given * ~lost, self.far * ~lost
+        far = torch.maximum(self.far, self.net.abs().clamp(max=self.turn))
+        outside = torch.relu(0.1 - along) + torch.relu(along - 1.0)
+        near = torch.maximum(self.near, align.square() * torch.exp(-(torch.relu(dist - self.radius) + 0.08 * outside) / 0.04))
+        self.full = torch.maximum(self.full, (far >= self.turn).float())
+        opened = torch.maximum(self.opened, self.full * r_open(s))
+        r = (self.w_approach * (near - self.near) + self.w_turn * (far - self.far) / self.turn
+             + self.w_reopen * (opened - self.opened))
+        self.near, self.far, self.opened = near, far, opened
+        due = (self.full > 0) & open_success(s)
+        self.turns = self.turns + due
+        self.earned = self.earned + (due & (self.given == 0))
+        for n in ("net", "far", "near", "opened", "full", "given", "going", "air"):
+            setattr(self, n, getattr(self, n) * ~due)
+        s["turns"], s["net_turn"], s["on_thumb"] = self.turns.clone(), self.net.clone(), self.on.clone()
+        s["earned"] = self.earned.clone()
+        return r + self.bonus * due
+
+    def features(self) -> torch.Tensor:
+        return torch.stack([(self.net / self.turn).clamp(-2, 2), self.far / self.turn, self.full, self.on,
+                            (self.dist / 0.05).clamp(max=3)], -1)
+
+
+def chaplin_tracker() -> ThumbRolloverTracker:
+    """Chaplin: the knife makes a whole turn round the index finger, resting on the blade's spine or a handle, and is
+    caught open. Same rules as the thumb rollover (the blade's direction has to swing round a fixed axis), but 360 deg,
+    and the pivot may be a little further from the finger, which lies along the spine."""
+    return ThumbRolloverTracker(turn=math.radians(360.0), radius=0.06, finger="index")
+
+
+class AerialTracker:
+    """Standard aerial: the open knife leaves the hand, the whole knife turns once end over end in free flight, and it is
+    caught open.
+
+    A flight starts at the first step in which nothing of the knife touches the hand; its axis is the knife's hinge axis at
+    that moment, in world coordinates (the hand turns meanwhile). The turn is that of the piece (blade, either handle) that
+    has turned least the way the knife goes round, so handles that merely swing do not count. A flight is lost
+    when the hand has touched the knife for more than `max_touch` steps in it, or the hinge axis tips by more than 45 deg.
+      * paid once, for new ground only: the turn (`weight`); after a full turn, bringing the knife back slowly to the palm
+        (`approach`) and having it open in the hand (`reopen`)
+      * `bonus` once the knife has been open, in the hand and off the blade for `hold` steps in a row, at most `window`
+        steps after the turn was complete; half of it depends on how open the handles stayed in flight
+      * `credit` > 0: starts from a bank carry on with their flight (start_net, see pass_state), counted in s["turns"] but
+        not in s["earned"]
+    Adds s["turns"], s["earned"], s["net_turn"] (rad) and s["flying"].
+    """
+
+    feature_dim = 5  # turn in this flight, furthest so far, turn complete, in flight, steps held after it
+
+    def __init__(self, turn: float = math.radians(330.0), max_touch: int = 4, hold: int = 15, window: int = 100,
+                 weight: float = 15.0, approach: float = 5.0, reopen: float = 5.0, bonus: float = 20.0,
+                 clean: float = 0.0):
+        self.clean = clean  # on top of the bonus if the edge or tip has not touched the hand since the last one (or the start)
+        self.turn, self.max_touch, self.hold, self.window = turn, max_touch, hold, window
+        self.w_turn, self.w_approach, self.w_reopen, self.bonus = weight, approach, reopen, bonus
+        self.credit = 0.0
+        self.dirs = None
+
+    @staticmethod
+    def pieces(s: State) -> tuple[torch.Tensor, torch.Tensor]:
+        """World directions of blade, bite and safe handle (N, 3, 3), all pointing the same way when open, and hinge axis."""
+        R = s["palm_rot"] @ s["rot"]
+        h, x, y = s["hinge"], R[:, :, 0], R[:, :, 1]
+        side = torch.tensor(HANDLE_SIDE, device=h.device)
+        a = -(torch.cos(h)[..., None] * x[:, None] + (side * torch.sin(h))[..., None] * y[:, None])
+        return torch.cat([x[:, None], a], 1), R[:, :, 2]
+
+    def reset(self, mask: torch.Tensor | None, s: State) -> None:
+        dirs, z = self.pieces(s)
+        n = len(z)
+        names = ("far", "full", "since", "held", "near", "opened", "turns", "earned", "flying", "touched", "given", "openness", "steps", "cuts")
+        if self.dirs is None or mask is None:
+            mask = torch.ones(n, dtype=torch.bool, device=z.device)
+            self.dirs, self.axis, self.net = dirs.clone(), z.clone(), torch.zeros(n, 3, device=z.device)
+            for k in names:
+                setattr(self, k, torch.zeros(n, device=z.device))
+        else:
+            self.dirs[mask], self.axis[mask], self.net[mask] = dirs[mask], z[mask], 0
+            for k in names:
+                getattr(self, k)[mask] = 0
+        if self.credit > 0 and "start_net" in s:
+            p = s["start_net"]
+            m = mask & (p[:, 4] > 0)
+            done = p[:, 0].abs().clamp(max=self.turn)
+            self.axis = torch.where(m[:, None], p[:, 1:4], self.axis)
+            self.net = torch.where(m[:, None], p[:, :1].expand(-1, 3), self.net)
+            self.far = torch.where(m, done, self.far)
+            self.full = torch.where(m, (done >= self.turn).float(), self.full)
+            self.flying, self.given = torch.where(m, 1.0, self.flying), torch.where(m, 1.0, self.given)
+            self.steps, self.openness = torch.where(m, 1.0, self.steps), torch.where(m, s["hinge"].min(-1).values.clamp(0, math.pi) / math.pi, self.openness)
+
+    def least(self) -> torch.Tensor:
+        """Turn of the piece that has turned least, signed; 0 if the pieces have gone different ways."""
+        lo, hi = self.net.min(-1).values, self.net.max(-1).values
+        return torch.where(lo > 0, lo, torch.where(hi < 0, hi, 0.0))
+
+    def pass_state(self) -> torch.Tensor:
+        """The current flight, (N, 5): turn, axis (world), in flight. For start banks (key "net")."""
+        return torch.cat([(self.least() * self.flying)[:, None], self.axis, self.flying[:, None]], -1)
+
+    def __call__(self, s: State) -> torch.Tensor:
+        dirs, z = self.pieces(s)
+        n = self.axis[:, None]
+        x0, x = self.dirs, dirs
+        step = torch.atan2((n * torch.linalg.cross(x0, x)).sum(-1), (x0 * x).sum(-1) - (x0 * n).sum(-1) * (x * n).sum(-1))
+        self.dirs = dirs.clone()
+        touch = s["touch"] > 0
+        self.touched = self.touched + touch
+        on = (self.flying > 0) & (self.touched <= self.max_touch) & ((z * self.axis).sum(-1) > 0.7)
+        start = ~touch & ~on
+        self.net = torch.where(on[:, None], self.net + step * ~touch[:, None], 0.0)  # turning against the hand does not count
+        self.axis = torch.where(start[:, None], z, self.axis)
+        self.touched = torch.where(start, 0.0, self.touched)
+        open_now = s["hinge"].min(-1).values.clamp(0, math.pi) / math.pi
+        turning = on & (self.full == 0)
+        self.openness = torch.where(start & (self.full == 0), open_now, self.openness + open_now * turning)
+        self.steps = torch.where(start & (self.full == 0), 1.0, self.steps + turning)
+        lost = (self.given > 0) & ~on & (self.full == 0)  # a lost flight also loses its head start
+        self.given, self.far = self.given * ~lost, self.far * ~lost
+        self.flying = (on | start).float()
+        turned = self.least().abs() * self.flying
+        far = torch.maximum(self.far, turned.clamp(max=self.turn))
+        self.full = torch.maximum(self.full, (turned >= self.turn).float())
+        self.since = (self.since + 1) * self.full
+        late = self.since > self.window  # not caught in time: needs another flight
+        self.full, self.since = self.full * ~late, self.since * ~late
+        slow = torch.exp(-s["linvel"].norm(dim=-1) / 2)
+        near = torch.maximum(self.near, self.full * held(s) * slow)
+        opened = torch.maximum(self.opened, self.full * touch * r_open(s))
+        r = self.w_turn * (far - self.far) / self.turn + self.w_approach * (near - self.near) + self.w_reopen * (opened - self.opened)
+        self.far, self.near, self.opened = far, near, opened
+        self.held = (self.held + 1) * ((self.full > 0) & touch & open_success(s))
+        due = self.held >= self.hold
+        quality = 0.5 + 0.5 * self.openness / self.steps.clamp(min=1)
+        self.cuts = self.cuts + (s["edge_contact"] > 0) if self.clean > 0 else self.cuts
+        pay = self.bonus * due * quality + self.clean * due * (self.cuts == 0)
+        self.cuts = self.cuts * ~due
+        self.turns, self.earned = self.turns + due, self.earned + (due & (self.given == 0))
+        for k in ("far", "near", "opened", "full", "since", "held", "given"):
+            setattr(self, k, getattr(self, k) * ~due)
+        s["turns"], s["earned"], s["net_turn"], s["flying"] = self.turns.clone(), self.earned.clone(), turned, self.flying.clone()
+        return r + pay
+
+    def features(self) -> torch.Tensor:
+        return torch.stack([(self.least() * self.flying / self.turn).clamp(-2, 2), self.far / self.turn, self.full, self.flying, self.held / self.hold], -1)
+
+
 def flip_success(s: State) -> torch.Tensor:
     """At least two clean knife half-flips (e.g. a full opening, then a full closing) in the episode so far."""
     return s["half_flips"] >= 2
@@ -490,6 +740,49 @@ TASKS: dict[str, TaskSpec] = {
         tracker=RolloverTracker,
         drop_penalty=10.0,
     ),
+    # the open knife swings round the thumb and is caught open again (the flippers' "rollover"; the task above is a roll
+    # about the knife's long axis). Train with --start_bank datasets/balisong_starts/thumb_rollover.pt
+    # (scripts/balisong/make_thumb_bank.py), whose easier half starts on the thumb, already turning.
+    "thumb_rollover": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: (s["turns"] >= 1) & open_success(s),
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=ThumbRolloverTracker,
+        drop_penalty=10.0,
+    ),
+    # the open knife makes a whole turn round the index finger, resting on its spine or a handle, and is caught open. Train
+    # with --credit 1 and a start bank of scripts/balisong/search_thumb_paths.py --finger index
+    "chaplin": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: (s["turns"] >= 1) & open_success(s),
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=chaplin_tracker,
+        spine_ok=True,
+        drop_penalty=10.0,
+    ),
+    # the open knife is thrown, turns once end over end in the air and is caught open. Train with --credit 1, a start bank of
+    # scripts/balisong/make_aerial_bank.py and --env.drop_distance 0.4 (throws go up to 0.35 m from the palm)
+    "aerial": TaskSpec(
+        reward=lambda s: torch.zeros(len(s["hinge"]), device=s["hinge"].device),
+        success=lambda s: (s["turns"] >= 1) & open_success(s),
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=AerialTracker,
+        spine_ok=True,
+        drop_penalty=10.0,
+    ),
+    # "aerial" by copying: the env (copy_env.CopyEnv) plays a throw that worked, the policy corrects it, and is also paid per
+    # step for staying close to it. No pay for just holding the knife, which kept "aerial" from throwing at all
+    "aerial_copy": TaskSpec(
+        reward=lambda s: 0.25 * s["track"],
+        success=lambda s: (s["turns"] >= 1) & open_success(s),
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        tracker=lambda: AerialTracker(clean=20.0),
+        spine_ok=True,
+        cut_penalty=2.0,
+        hold_weight=0.0,
+        wrist_penalty=0.1,
+        drop_penalty=10.0,
+    ),
     # repeated full openings / closings (half-flips) without dropping the knife or touching the blade;
     # the reward comes from the tracker (progress shaping + per-half-flip bonus)
     "flip": TaskSpec(
@@ -518,7 +811,9 @@ class RewardFn:
 
     def __call__(self, state: State, action: torch.Tensor) -> torch.Tensor:
         t = self.task
-        r = t.reward(state) + t.hold_weight * held(state) - t.cut_penalty * cut(state)
+        r = t.reward(state) + t.hold_weight * held(state) - t.cut_penalty * cut({"blade_contact": state["edge_contact"]} if t.spine_ok else state)
+        if t.wrist_penalty > 0:
+            r = r - t.wrist_penalty * wrist_excess(state, t.wrist_limits)
         if self.tracker is not None:
             r = r + self.tracker(state)
             self.final_features = self.tracker.features().clone()

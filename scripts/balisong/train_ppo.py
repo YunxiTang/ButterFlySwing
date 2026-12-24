@@ -19,6 +19,8 @@ import torch.nn as nn
 import tyro
 
 from metamotivo.envs.balisong.tasks import TASKS, make_reward_fn
+from metamotivo.envs.balisong.copy_env import CopyEnv
+from metamotivo.envs.balisong.rewards import wrist_excess
 from metamotivo.envs.balisong.warp_env import N_HAND, OBS_DIM, BalisongEnvConfig, BalisongWarpEnv
 
 
@@ -40,6 +42,11 @@ class PPOConfig:
     init_log_std: float = -0.7
     min_std: float = 0.0  # floor on the exploration noise (keeps exploring tasks whose key skill is rare)
     hidden: tuple[int, ...] = (512, 256, 128)
+    # the three below are for tasks with large, rare rewards: there the critic's gradient swamped the actor's in the
+    # shared clipping and the noisy KL estimate drove the learning rate to its floor (first thumb_rollover run)
+    reward_scale: float = 1.0
+    split_clip: bool = False  # clip actor and critic gradients separately, and use the low-variance KL estimate
+    critic_iters: int = 0  # iterations at the start in which only the critic learns (warm starts)
 
 
 @dataclasses.dataclass
@@ -60,6 +67,12 @@ class Args:
     # this fraction of the env's state bank; the rest stays the task's reset mixture
     start_bank: str | None = None
     start_bank_frac: float = 0.8
+    credit: float = 0.0  # thumb_rollover: share of a pass that on-thumb starts may get for free (see its tracker)
+    # copy a recorded motion (make_aerial_refs.py): the policy's action, times `residual`, is added to the reference's
+    reference: str | None = None
+    residual: float = 0.25
+    ref_noise: float = 0.05  # largest noise on the finger targets (actions in [-1, 1]); each episode draws its own level
+    wrist_penalty: float | None = None  # replaces the task's (TaskSpec.wrist_penalty)
     env: BalisongEnvConfig = dataclasses.field(default_factory=BalisongEnvConfig)
     ppo: PPOConfig = dataclasses.field(default_factory=PPOConfig)
 
@@ -154,19 +167,25 @@ def load_start_bank(env: BalisongWarpEnv, path: str, frac: float, seed: int) -> 
     env.bank_qpos = torch.cat([bank["qpos"][j], env.bank_qpos[k:]])
     env.bank_qvel = torch.cat([bank["qvel"][j], env.bank_qvel[k:]])
     env.bank_act = torch.cat([bank["act"][j], env.bank_act[k:]])
+    if "net" in bank:
+        env.bank_net = torch.cat([bank["net"][j], torch.zeros(n_env - k, 5, device=env.device)])
     print(f"start bank: {k}/{n_env} initial states from {path} ({len(bank['qpos'])} available)", flush=True)
 
 
 def main(args: Args) -> None:
     torch.manual_seed(args.seed)
     task = TASKS[args.task]
+    if args.wrist_penalty is not None:
+        task = dataclasses.replace(task, wrist_penalty=args.wrist_penalty)
     env_cfg = dataclasses.replace(args.env, reset=task.reset, seed=args.seed)
-    env = BalisongWarpEnv(env_cfg)
+    env = CopyEnv(env_cfg, args.reference, args.residual, args.ref_noise) if args.reference else BalisongWarpEnv(env_cfg)
     env.reward_fn = rf = make_reward_fn(task)
+    if args.credit > 0:
+        rf.tracker.credit = args.credit
     if args.start_bank:
         load_start_bank(env, args.start_bank, args.start_bank_frac, args.seed)
     dev, N, T, P = env.device, env.num_envs, args.ppo.horizon, args.ppo
-    obs_dim = OBS_DIM + task.extra_obs_dim  # env observation + task memory (e.g. half-flip tracker)
+    obs_dim = OBS_DIM + getattr(env, "extra_obs", 0) + task.extra_obs_dim  # env observation + task memory (e.g. half-flip tracker)
 
     out = Path(args.run_dir) / args.task
     out.mkdir(parents=True, exist_ok=True)
@@ -194,7 +213,7 @@ def main(args: Args) -> None:
     obs = rf.policy_obs(env.reset())
     ep_ret = torch.zeros(N, device=dev)
     ep_len = torch.zeros(N, device=dev)
-    stats = {"return": [], "length": [], "dropped": [], "success_frac": [], "cut_steps": [], "cut_episode": [], "half_flips": []}
+    stats = {"return": [], "length": [], "dropped": [], "success_frac": [], "cut_steps": [], "cut_episode": [], "half_flips": [], "wrist_over": [], "earned": []}
     ep_success = torch.zeros(N, device=dev)
     ep_cut = torch.zeros(N, device=dev)  # steps with the blade touching the hand
     iters = args.total_steps // (N * T)
@@ -217,14 +236,15 @@ def main(args: Args) -> None:
                 r = info["reward"] - TASKS[args.task].drop_penalty * info["dropped"].float()
                 # time-limit truncation: bootstrap with the value of the final (pre-reset) observation
                 if truncated.any():
-                    r = r + P.gamma * truncated.float() * ac.value(ac.obs_norm(rf.policy_obs(info["final_obs"], final=True)))
-                rew_buf[t] = r
+                    r = r + P.gamma / P.reward_scale * truncated.float() * ac.value(ac.obs_norm(rf.policy_obs(info["final_obs"], final=True)))
+                rew_buf[t] = r * P.reward_scale
                 done = terminated | truncated
                 done_buf[t] = done.float()
                 ep_ret += info["reward"] - TASKS[args.task].drop_penalty * info["dropped"].float()
                 ep_len += 1
+                stats["wrist_over"].append((wrist_excess(info["state"], task.wrist_limits) > 0).float().mean().item())
                 ep_success = torch.maximum(ep_success, TASKS[args.task].success(info["state"]).float())
-                ep_cut += (info["state"]["blade_contact"] > 0).float()
+                ep_cut += (info["state"]["edge_contact" if task.spine_ok else "blade_contact"] > 0).float()
                 if done.any():
                     stats["return"] += ep_ret[done].tolist()
                     stats["length"] += ep_len[done].tolist()
@@ -233,6 +253,8 @@ def main(args: Args) -> None:
                     stats["success_frac"] += (ep_success[done] * (~info["dropped"][done]).float()).tolist()
                     stats["cut_steps"] += (ep_cut[done] / ep_len[done]).tolist()
                     stats["cut_episode"] += (ep_cut[done] > 0).float().tolist()
+                    if "earned" in info["state"]:
+                        stats["earned"] += ((info["state"]["earned"][done] > 0) & ~info["dropped"][done]).float().tolist()
                     if "half_flips" in info["state"]:
                         stats["half_flips"] += info["state"]["half_flips"][done].tolist()
                     ep_ret[done], ep_len[done], ep_success[done], ep_cut[done] = 0, 0, 0, 0
@@ -267,16 +289,24 @@ def main(args: Args) -> None:
                 v = ac.value(b_obs_n[i])
                 v_clipped = b_val[i] + (v - b_val[i]).clamp(-P.value_clip, P.value_clip)
                 vl = torch.max((v - b_ret[i]).pow(2), (v_clipped - b_ret[i]).pow(2)).mean()
-                loss = pg + P.value_coef * vl - P.entropy_coef * d.entropy().sum(-1).mean()
+                loss = P.value_coef * vl
+                if it >= P.critic_iters:
+                    loss = loss + pg - P.entropy_coef * d.entropy().sum(-1).mean()
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
-                nn.utils.clip_grad_norm_(ac.parameters(), P.max_grad_norm)
+                if P.split_clip:
+                    nn.utils.clip_grad_norm_(ac.critic.parameters(), P.max_grad_norm)
+                    nn.utils.clip_grad_norm_([*ac.actor.parameters(), ac.log_std], P.max_grad_norm)
+                else:
+                    nn.utils.clip_grad_norm_(ac.parameters(), P.max_grad_norm)
                 opt.step()
                 with torch.no_grad():
-                    kl = (b_logp[i] - logp).mean().item()
+                    kl = ((ratio - 1 - (logp - b_logp[i])) if P.split_clip else (b_logp[i] - logp)).mean().item()
                 kls.append(kl), pls.append(pg.item()), vls.append(vl.item())
                 # adaptive learning rate on the approximate KL
-                if kl > 2 * P.target_kl:
+                if it < P.critic_iters:
+                    pass
+                elif kl > 2 * P.target_kl:
                     lr = max(lr / 1.5, P.lr_min)
                 elif kl < P.target_kl / 2:
                     lr = min(lr * 1.5, 1e-3)
@@ -299,6 +329,8 @@ def main(args: Args) -> None:
                 "cut_step_frac": mean(stats["cut_steps"]),
                 "cut_episode_frac": mean(stats["cut_episode"]),
                 "half_flips_per_episode": mean(stats["half_flips"]),
+                "earned_frac": mean(stats["earned"]),  # finished a trick without a head start (thumb_rollover)
+                "wrist_over_frac": mean(stats["wrist_over"]),
                 "episodes": len(stats["return"]),
                 "kl": mean(kls),
                 "policy_loss": mean(pls),
@@ -316,7 +348,7 @@ def main(args: Args) -> None:
                 wandb.log(row, step=steps)
             stats = {k: [] for k in stats}
         if (it + 1) % args.save_every_iters == 0 or it == iters - 1:
-            torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(P), "task": args.task, "env_steps": steps, "obs_dim": obs_dim}, out / "checkpoint_latest.pt")
+            torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(P), "task": args.task, "env_steps": steps, "obs_dim": obs_dim, "reference": args.reference, "residual": args.residual}, out / "checkpoint_latest.pt")
     log_f.close()
 
 

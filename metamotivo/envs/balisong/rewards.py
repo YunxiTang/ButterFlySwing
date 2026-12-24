@@ -18,7 +18,7 @@ import mujoco
 import numpy as np
 import torch
 
-from .warp_env import N_HAND, PALM_BODY, blade_and_hand_geoms, quat_to_mat
+from .warp_env import ARM_LIMITS, N_HAND, PALM_BODY, blade_and_hand_geoms, quat_to_mat
 
 # palm-frame point the knife pivot should stay near while "held" (centre of the palm surface)
 PALM_CENTER = (0.03, 0.0, 0.06)
@@ -86,6 +86,21 @@ def r_flip(s, vmax: float = 30.0):
 def cut(s):
     """1 while the blade (edge / tip) touches the hand."""
     return (s["blade_contact"] > 0).float()
+
+
+WRIST_LIMITS = ARM_LIMITS
+
+
+def wrist_load(s, limits=WRIST_LIMITS):
+    """(N, 4) motion of the hand's base as a share of the arm's limits; above 1 the arm could not follow."""
+    v, a = s["wrist_vel"], s["wrist_acc"]
+    x = torch.stack([v[:, :3].norm(dim=-1), a[:, :3].norm(dim=-1), v[:, 3:].norm(dim=-1), a[:, 3:].norm(dim=-1)], -1)
+    return torch.nan_to_num(x, nan=0.0, posinf=1e3) / torch.tensor(limits, device=x.device)
+
+
+def wrist_excess(s, limits=WRIST_LIMITS):
+    """How far the base motion is over the limits, summed over the four; 0 while within all of them."""
+    return torch.relu(wrist_load(s, limits) - 1).clamp(max=10).sum(-1)
 
 
 def r_rollover(s, wmax: float = 30.0):

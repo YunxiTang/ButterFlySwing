@@ -55,6 +55,8 @@ class Args:
     step_cost: float = 0.02
     cut_penalty: float = 0.2
     action_rate_penalty: float = 0.02
+    wrist_penalty: float = 0.0  # * how far the hand's base moves beyond what an arm can do (rewards.wrist_excess)
+    wrist_ramp: float = 0.25  # it grows to its full size over this share of the run
     reward_scale: float = 0.1
     restart_share: float = 0.0  # share of worlds put back at rest after every rollout; a good policy hardly ever fails,
     # so without this it stops practising the start from rest
@@ -112,6 +114,7 @@ def main(a: Args) -> None:
     sums: dict[str, list] = {k: [] for k in ("reward", "kl", "value_loss", "teacher_mse")}
     for it in range(iters):
         with torch.no_grad():
+            wrist_w = a.wrist_penalty * min(1.0, it / max(1.0, a.wrist_ramp * iters))
             for t in range(T):
                 x = value_in()
                 d = ac.dist(x[:, :-1])
@@ -123,7 +126,8 @@ def main(a: Args) -> None:
                 score.add(o)
                 fail = o["late"].float()
                 r = (o["potential"] - pot + a.done_bonus * o["success"] - a.drop_penalty * o["dropped"] - a.fail_penalty * fail
-                     - a.step_cost - a.cut_penalty * o["cut"] - a.action_rate_penalty * (act.clamp(-1, 1) - prev_a).pow(2).mean(-1) * ~fresh)
+                     - a.step_cost - a.cut_penalty * o["cut"] - wrist_w * torch.relu(o["wrist"] - 1).clamp(max=10).sum(-1)
+                     - a.action_rate_penalty * (act.clamp(-1, 1) - prev_a).pow(2).mean(-1) * ~fresh)
                 buf["r"][t] = torch.nan_to_num(r) * a.reward_scale
                 over = o["dropped"] | o["late"]
                 buf["done"][t] = over.float()

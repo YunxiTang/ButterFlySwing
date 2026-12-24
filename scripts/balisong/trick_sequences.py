@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 import tyro
 
-from metamotivo.envs.balisong.rewards import held, r_open
+from metamotivo.envs.balisong.rewards import held, r_open, wrist_load
 from metamotivo.envs.balisong.tasks import TASKS, DirectedClosing, DirectedOpening, RolloverTracker, close_success, open_success
 from metamotivo.envs.balisong.warp_env import BalisongEnvConfig, BalisongWarpEnv
 from scripts.balisong.chain_experts import Expert
@@ -112,7 +112,7 @@ class TrickSequences:
             self.wrong = (self.wrong + 1) * (finished & ~pick(turned) & ~success)
             late |= ~term & (self.wrong >= self.switch_after)
         out = {"cmd": self.cmd.clone(), "prev": self.prev.clone(), "steps": self.since.clone(), "success": success, "dropped": term,
-               "late": late, "potential": self.potential(s), "held": held(s), "wrong_way": late & pick(lax), "cut": s["blade_contact"] > 0, "state": s, "final_physics": info["final_physics"]}
+               "late": late, "potential": self.potential(s), "held": held(s), "wrong_way": late & pick(lax), "cut": s["blade_contact"] > 0, "wrist": wrist_load(s), "state": s, "final_physics": info["final_physics"], "info": info}
         if late.any():
             self.obs = self.env.reset(late)
         new = term | late | success
@@ -154,6 +154,8 @@ class Score:
     def __init__(self, seq: TrickSequences, until: int):
         self.seq, self.until, self.t = seq, until, 0
         n, d = (REST + 1) * REST, seq.dev
+        self.wrist = torch.zeros(4, 400, device=d)  # histograms of the base motion, in 1/20 of the arm's limits
+        self.over = torch.zeros(n, device=d)
         self.n, self.ok, self.drop, self.late, self.wrong, self.time, self.cut, self.steps = (torch.zeros(n, device=d) for _ in range(8))
 
     def add(self, out: dict) -> None:
@@ -162,8 +164,11 @@ class Score:
         counted = (self.t - out["steps"]) < self.until
         for acc, x in ((self.n, out["new"]), (self.ok, out["success"]), (self.drop, out["dropped"]), (self.late, out["late"]),
                        (self.wrong, out["wrong_way"]), (self.time, out["success"] * out["steps"]), (self.cut, out["cut"]),
-                       (self.steps, torch.ones_like(out["steps"]))):
+                       (self.over, (out["wrist"] > 1).any(-1)), (self.steps, torch.ones_like(out["steps"]))):
             acc.index_add_(0, key, x.float() * counted)
+
+        for i in range(4):
+            self.wrist[i] += torch.bincount((out["wrist"][:, i] * 20).long().clamp(0, 399), minlength=400)
 
     def result(self) -> dict:
         names = [*TRICKS, "rest"]
@@ -175,10 +180,15 @@ class Score:
                 r[f"{names[k // REST]} -> {names[k % REST]}"] = {
                     "n": int(n), "success": p(self.ok), "dropped": p(self.drop), "timed_out": p(self.late), "ended_wrong_way": p(self.wrong),
                     "mean_s": round(self.time[k].item() / max(self.ok[k].item(), 1) / 100, 2),
-                    "blade_contact_steps": round(100 * (self.cut[k] / self.steps[k]).item(), 1)}
+                    "blade_contact_steps": round(100 * (self.cut[k] / self.steps[k]).item(), 1),
+                    "wrist_over_steps": round(100 * (self.over[k] / self.steps[k]).item(), 1)}
         r["all"] = {"n": int(self.n.sum()), "success": round(100 * (self.ok.sum() / self.n.sum()).item(), 1),
                     "dropped": round(100 * (self.drop.sum() / self.n.sum()).item(), 1),
-                    "blade_contact_steps": round(100 * (self.cut.sum() / self.steps.sum()).item(), 2)}
+                    "blade_contact_steps": round(100 * (self.cut.sum() / self.steps.sum()).item(), 2),
+                    "wrist_over_steps": round(100 * (self.over.sum() / self.steps.sum()).item(), 1)}
+        c = self.wrist.cumsum(-1) / self.wrist.sum(-1, keepdim=True)
+        for i, name in enumerate(("speed", "acc", "turn_speed", "turn_acc")):  # times the limit
+            r["all"][f"wrist_{name}_p50_95_99"] = "/".join(f"{((c[i] < q).sum().item() + 1) / 20:.2f}" for q in (0.5, 0.95, 0.99))
         return r
 
 
