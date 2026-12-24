@@ -1,0 +1,20 @@
+{
+ "pickup": "runs/six/d1/pickup.pt",
+ "five": "checkpoints/balisong/five_tricks/five_tricks.pt",
+ "run_dir": "runs/six/d1",
+ "init": "runs/six/d0/latest.pt",
+ "eval": null,
+ "num_envs": 8192,
+ "minutes": 40.0,
+ "horizon": 32,
+ "buffer": 4000000,
+ "updates": 48,
+ "batch": 16384,
+ "lr": 0.0005,
+ "lr_end": 3e-05,
+ "teacher_share": 0.15,
+ "noise": 0.08,
+ "spin_steps": 300,
+ "eval_every": 8.0,
+ "seed": 0
+}

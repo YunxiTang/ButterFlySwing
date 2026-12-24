@@ -29,7 +29,7 @@ tangyunxi000@gmail.com}}
 \maketitle
 
 \begin{abstract}
-Flipping a butterfly knife (balisong) requires a hand to swing, release and re-catch an articulated object whose two handles are not actuated, while keeping the fingers away from the blade. We study this problem in simulation with a 22-joint Sharpa Wave hand on a six-axis floating base and a knife with two free hinges. We train one reinforcement-learning expert to open the knife and one to close it, chain them to collect 5.9 million transitions, and train a single TD-JEPA agent on this data without task rewards. At test time a trick is specified only by a reward function, from which the agent infers its latent task vector by least squares. From a knife resting in the hand, the agent opens it in 99.4\pct{} of episodes and completes at least one full open--close cycle in 94.8\pct{}. An expert trained directly on the flipping reward for one billion steps succeeds in 4.4\pct{}. Behaviour-cloning regularisation is essential: without it, the agent fails at every trick. Catching a thrown knife remains hard, at 35.7\pct{}. All tricks in this data turn the knife the same way, but two further experts learn to open and close it in reverse, in 99.1\pct{} and 97.3\pct{} of episodes, and chain into continuous reverse flips. A third learns a rollover, spinning the open knife about its long axis in the fingers, in 99.6\pct{} of episodes. We also fit a world model that predicts the knife to within 4\,mm over 16 steps on expert data. A tracking policy trained by backpropagation through it nevertheless fails in the simulator, where the model is inaccurate in the states that the policy itself reaches. Refitting the model on the policy's own rollouts improves its predictions but does not make the policy succeed.
+Flipping a butterfly knife (balisong) requires a hand to swing, release and re-catch an articulated object whose two handles are not actuated, while keeping the fingers away from the blade. We study this problem in simulation with a 22-joint Sharpa Wave hand on a six-axis floating base and a knife with two free hinges. We train one reinforcement-learning expert to open the knife and one to close it, chain them to collect 5.9 million transitions, and train a single TD-JEPA agent on this data without task rewards. At test time a trick is specified only by a reward function, from which the agent infers its latent task vector by least squares. From a knife resting in the hand, the agent opens it in 99.4\pct{} of episodes and completes at least one full open--close cycle in 94.8\pct{}. An expert trained directly on the flipping reward for one billion steps succeeds in 4.4\pct{}. Behaviour-cloning regularisation is essential: without it, the agent fails at every trick. Catching a thrown knife remains hard, at 35.7\pct{}. All tricks in this data turn the knife the same way, but two further experts learn to open and close it in reverse, in 99.1\pct{} and 97.3\pct{} of episodes, and chain into continuous reverse flips. A third learns a rollover, spinning the open knife about its long axis in the fingers, in 99.6\pct{} of episodes. A single policy that is told which trick to do performs all five of these tricks, one after another in random order, with at least 99.5\pct{} success for every transition. In a sixth trick, the chaplin, the knife orbits the index finger. It was learned backwards from the spin, and a policy extended to all six tricks completes random sequences that end with it in 98.1\pct{} of trials. We also fit a world model that predicts the knife to within 4\,mm over 16 steps on expert data. A tracking policy trained by backpropagation through it nevertheless fails in the simulator, where the model is inaccurate in the states that the policy itself reaches. Refitting the model on the policy's own rollouts improves its predictions but does not make the policy succeed.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -50,6 +50,8 @@ Our contributions are:
 \item a data pipeline that chains an opening and a closing expert into repeated flips (Sec.~\ref{sec:data});
 \item a zero-shot agent, based on TD-JEPA~\cite{bagatella2025td}, that performs all four tasks from reward functions alone, with ablations of its regularisation and training data (Sec.~\ref{sec:method} and~\ref{sec:exp});
 \item experts that open and close the knife in the opposite direction and chain into continuous flips, an expert that spins the open knife in the fingers, and an account of which rewards and start states made this learnable (Sec.~\ref{sec:reverse});
+\item one policy that performs these five tricks on command, in any order that the state of the knife allows (Sec.~\ref{sec:unified});
+\item a chaplin, in which the knife orbits the index finger, learned from a closed grip by training two policies together backwards from the spin, and then added to the same policy (Sec.~\ref{sec:chaplin});
 \item a study of how predictable the knife is, both for the simulator itself and for a learned world model (Sec.~\ref{sec:wm}).
 \end{itemize}
 
@@ -94,27 +96,30 @@ A handle counts as closed below $20^\circ$ and as open above $160^\circ$. The fo
 \item \emph{Close}: bring both hinges below $20^\circ$ under the same conditions.
 \item \emph{Flip}: complete at least two \emph{half-flips}. A half-flip is a change of the whole knife from closed to open, or back, while held.
 \end{itemize}
-An episode in which the knife is dropped never counts as a success. We also record how often the blade touches the hand. Table~\ref{tab:tricks} lists the tricks built from these tasks, including the reverse tricks and the rollover, which only the experts perform so far (Sec.~\ref{sec:reverse}).
+An episode in which the knife is dropped never counts as a success. We also record how often the blade touches the hand. Table~\ref{tab:tricks} lists all tricks in this paper, including those that are not in the zero-shot agent's data (Sec.~\ref{sec:reverse} to~\ref{sec:chaplin}).
 
 \begin{table}[t]
-\caption{Supported tricks and their success rates}
+\caption{Supported tricks and their success rates (\%)}
 \label{tab:tricks}
 \centering
-\begin{tabular}{@{}llcc@{}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc@{}}
 \toprule
-Trick & Starts from & Zero-shot (\%) & Expert (\%) \\
+ & & Zero- & & Com- \\
+Trick & Starts from & shot & Expert & manded$^{a}$ \\
 \midrule
-Hold & knife on the palm & 97.8 & -- \\
-Open & closed, at rest & 99.4 & 99.6 \\
-Catch and open & thrown in the air & 35.7 & 46.4 \\
-Close & open grip & 88.8 & 89.7 \\
-Repeated flips$^{a}$ & closed, at rest & 94.8 & 4.4$^{b}$ \\
-Reverse open & closed, at rest & not trained & 99.1 \\
-Reverse close & reverse open grip & not trained & 97.3 \\
-Reverse flips$^{a}$ & closed, at rest & not trained & 90.4$^{c}$ \\
-Rollover$^{d}$ & open grip & not trained & 99.6 \\
+Hold & knife on the palm & 97.8 & -- & -- \\
+Open & closed, at rest & 99.4 & 99.6 & 99.8 \\
+Catch and open & thrown in the air & 35.7 & 46.4 & -- \\
+Close & open grip & 88.8 & 89.7 & 100 \\
+Repeated flips$^{b}$ & closed, at rest & 94.8 & 4.4$^{c}$ & 99.9 \\
+Reverse open & closed, at rest & -- & 99.1 & 99.5 \\
+Reverse close & reverse open grip & -- & 97.3 & 100 \\
+Reverse flips$^{b}$ & closed, at rest & -- & 90.4$^{d}$ & 99.2 \\
+Rollover$^{e}$ & open grip & -- & 99.6 & 100 \\
+Chaplin$^{f}$ & after closing & -- & 99.7$^{d}$ & 99.6 \\
 \bottomrule
-\multicolumn{4}{@{}p{0.95\columnwidth}@{}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$At least two half-flips in 3\,s. $^{b}$Mixed training starts. $^{c}$Two experts, chained. $^{d}$At least one full turn about the knife's long axis in 3\,s.}
+\multicolumn{5}{@{}p{0.97\columnwidth}@{}}{\footnotesize \rule{0pt}{2.4ex}$^{a}$One policy for the first five tricks (Sec.~\ref{sec:unified}); its extension for the chaplin (Sec.~\ref{sec:six}). A trick counts once its end state has held for 0.1\,s, an easier test than for the experts. $^{b}$At least two half-flips in 3\,s; commanded: six half-flips without a drop. $^{c}$Mixed training starts. $^{d}$Two experts, chained. $^{e}$At least one full turn about the knife's long axis in 3\,s; commanded: two turns. $^{f}$Still orbiting the finger after 5\,s.}
 \end{tabular}
 \end{table}
 
@@ -314,7 +319,7 @@ We tested the policy after 315 million and after one billion steps. Each opening
 
 Success was already 98.5\pct{} after 315 million steps. Further training mainly made the trick faster, from a median of 9 turns to 19, and cleaner. The earlier policy handled the reverse opener's grips less well: the blade touched the hand in 2.9\pct{} of time steps, and only 3.4\pct{} of those episodes succeeded with no contact. With the final policy, the blade touches the hand in 0.1\pct{} of time steps, and 90\pct{} of episodes succeed with no contact, with little difference between the two openers.
 
-None of the experts in this section is yet part of the data used to train the zero-shot agent.
+None of the experts in this section is part of the data used to train the zero-shot agent.
 
 \begin{figure*}[t]
 \centering
@@ -361,6 +366,98 @@ Blade contact (\% of steps) & 6.4 & 5.1 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\section{One Policy for All Tricks}
+\label{sec:unified}
+
+The experts are separate networks, and a trick often fails when it follows one that its expert was not trained on. We therefore train a single policy that is told which trick to do. It observes the usual 105 values, the commanded trick as a one-hot vector, and seven values that record how far the knife has turned since the command. Training and testing use random sequences: when a trick is complete, a new one is commanded that fits the state of the knife. An open knife can be closed in either direction or rolled over, and a closed one opened in either direction.
+
+\textbf{Imitation.} The policy first copies the experts by dataset aggregation (DAgger)~\cite{ross2011dagger}: it increasingly drives the simulation itself, and each state it reaches is labelled with the action of the commanded trick's expert. It then completes 80.7\pct{} of commands. The failures are concentrated in transitions that the experts do not know either, such as a reverse closing after a rollover (17.3\pct{}) or a normal closing after a reverse opening (23.5\pct{}).
+
+\textbf{Reinforcement.} PPO on the same sequences removes these failures. All tricks share one reward: progress on the commanded trick, with lost progress charged back, a bonus for completing it, and penalties for a drop, a timeout or a turn in the wrong direction. Completing a trick does not end the episode, so a grip from which the next trick is easy has value, and transitions that fail more often are commanded more often. After 209 million steps the policy completes 99.6\pct{} of commands.
+
+\textbf{Wrist motion.} A hand on a robot arm cannot be accelerated as freely as our floating base. We assumed limits of 1.7\,m/s, 13\,m/s$^2$, 2.5\,rad/s and 25\,rad/s$^2$, and trained for 630 million further steps with a penalty on exceeding them. The share of time steps above a limit fell from 99.3\pct{} early in this stage to 43.9\pct{} at its end, without loss of success. The policy is therefore closer to what an arm could follow, but not yet within these limits.
+
+Table~\ref{tab:pairs} gives the final result. Every transition succeeds in at least 99.5\pct{} of cases. A trick takes 0.27 to 0.49\,s on average, and the blade touches the hand in 0.07\pct{} of time steps. The policy also flips the knife for longer than the experts: six half-flips in a row succeed in 99.9\pct{} of 1024 runs in the usual direction and in 99.2\pct{} in reverse. It relies on the next command coming soon. When kept waiting for up to 0.7\,s after a reverse opening, which it never practised, it dropped some knives.
+
+\begin{table}[t]
+\caption{Commanded policy: success (\%) of each trick after another (69{,}738 tricks in random order)}
+\label{tab:pairs}
+\centering
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccccc}
+\toprule
+ & & Reverse & & Reverse & \\
+After & Open & open & Close & close & Rollover \\
+\midrule
+Closed, at rest & 99.8 & 99.5 & -- & -- & -- \\
+Open & -- & -- & 100 & 100 & 100 \\
+Reverse open & -- & -- & 100 & 100 & 100 \\
+Close & 100 & 100 & -- & -- & -- \\
+Reverse close & 100 & 100 & -- & -- & -- \\
+Rollover & -- & -- & 100 & 100 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Chaplin}
+\label{sec:chaplin}
+
+In a chaplin, the knife orbits the index finger (Fig.~\ref{fig:chaplin}). One handle stays folded against the blade and the other stands off at an angle. The finger sits in the V between the back of the blade and this second handle, the one that closes on the blunt side. Nothing holds the knife in place: only the circling motion of the hand keeps it on the finger. None of our experts ever showed this motion by chance, so we learned it backwards~\cite{florensa2017reverse}, from the spin towards the closed grip.
+
+\subsection{From the spin back to the grip}
+
+\textbf{Spin.} The first expert starts with the knife already turning on the finger. A hand-designed controller moves the hand in circles, and PPO learns corrections to it. The controller alone keeps the knife turning in none of its trials. With the corrections, 98.6\pct{} of 1024 trials last the full 6\,s, turn at one or more turns per second at the end, and never touch the cutting edge. The hinges were stiff at the start of training and were loosened to their normal friction as the policy improved.
+
+\textbf{Swing-up and release.} Two further stages start with the knife hanging from the finger, and then with the V on the finger while the other fingers still grip the handle. The last one succeeds in 91.6\pct{} of 1024 trials on kinds of grip that were held out from training. This holds only for selected ways of opening the fingers, found by random search.
+
+\subsection{From a closed grip}
+
+The missing part is to open the knife from a closed grip so that the V lands on the finger. A second policy, the \emph{pickup} policy, controls all 28 joints for this part. It starts from the reverse opening expert. Once the finger is in the V, control passes to the chaplin expert with a probability of 0.3 per step, and the pickup policy is rewarded for how well the knife then spins. A potential-based term~\cite{ng1999shaping} rewards moving the V towards the finger.
+
+Keeping the chaplin expert fixed failed: after 40 minutes of training, no closed grip led to a spin. The expert had been trained on constructed grips and lost most of the knives it was handed. Three changes made the task learnable:
+\begin{enumerate}
+\item \emph{Both policies are trained together}, so that the chaplin expert learns to cope with the handovers it receives.
+\item \emph{Demonstration starts.} In 16{,}397 recorded sequences of the five tricks, we found 83 moments at which the finger was in the V by accident. Most training episodes start somewhere on the up to 1.2\,s that led to such a moment.
+\item \emph{A reverse curriculum over these starts.} Each path is cut into parts of 0.08\,s, and the success rate from each part is tracked. Parts with an uncertain outcome, and those just before a part that works, are chosen most often. The starts thus move back towards the closed knife as the policies improve.
+\end{enumerate}
+We also allowed more time for the pickup and added a small penalty for running out of it, because the policy had otherwise learned to hold the knife still. We made these changes together and did not test them separately.
+
+Figure~\ref{fig:curve} shows the result. This run continued from the failed one, whose success rate was zero. Success from closed grips stays below 4\pct{} for 27 minutes and then rises to 93.7\pct{} within 90 minutes. In almost half of these successes, however, the edge of the blade touched the hand. A second run with a higher penalty for this contact continued from there. After 33 minutes of this run, in 95.6\pct{} of 4096 trials the knife still orbits the finger 5\,s after the handover, at 5.2 turns per second, and in 93.0\pct{} the edge never touches the hand. The knife reaches the finger after a median of 0.42\,s.
+
+These closed grips were recorded during trick sequences with added action noise. From the cleaner grips that the commanded policy of Sec.~\ref{sec:unified} leaves, the pair does better still. Of 4096 trials each, 99.7\pct{} succeed after a closing and 99.9\pct{} after a reverse closing. From the closed knife at rest, 99.4\pct{} succeed.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.056cm,y=0.032cm,font=\footnotesize]
+\foreach \y in {0,25,50,75,100} {\draw[gray!30] (0,\y) -- (130,\y); \node[left] at (0,\y) {\y};}
+\foreach \x in {0,30,60,90,120} {\draw (\x,0) -- (\x,-2); \node[below] at (\x,-2) {\x};}
+\draw (0,0) -- (130,0);
+\draw[densely dotted] (90.5,0) -- (90.5,104);
+\node[rotate=90] at (-17,50) {Success (\%)};
+\node at (65,-21) {Training time (min)};
+\draw[thick,blue!70!black] plot coordinates {(5.0,0.01) (10.5,0.02) (15.9,0.15) (21.4,0.92) (27.0,1.79) (32.6,24.9) (38.1,51.64) (43.6,55.72) (49.1,58.09) (54.6,62.08) (60.1,71.36) (65.6,82.54) (71.1,89.76) (76.6,92.44) (82.0,93.33) (87.4,93.55) (90.0,93.69) (95.4,93.01) (101.2,94.78) (106.6,95.0) (112.1,95.39) (117.6,95.51) (123.1,95.61)};
+\draw[thick,densely dashed,orange!85!black] plot coordinates {(5.0,0.0) (10.5,0.01) (15.9,0.0) (21.4,0.27) (27.0,0.3) (32.6,4.7) (38.1,6.97) (43.6,12.81) (49.1,11.35) (54.6,21.89) (60.1,36.31) (65.6,43.65) (71.1,50.47) (76.6,54.8) (82.0,47.42) (87.4,48.75) (90.0,51.65) (95.4,73.21) (101.2,86.54) (106.6,90.28) (112.1,92.01) (117.6,92.33) (123.1,92.72)};
+\node[blue!70!black,anchor=east] at (66,90) {spins};
+\node[orange!85!black,align=center] at (112,62) {spins, no\\edge contact};
+\end{tikzpicture}
+\caption{Learning the chaplin from closed grips. Success means that the knife orbits the finger for 1.5\,s after the handover at one or more turns per second. The dotted line marks the start of the second run, with a higher penalty for touching the edge.}
+\label{fig:curve}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{strip_chaplin.jpg}
+\caption{Chaplin from a closed grip, with time running left to right (0.8\,s). The hand opens the knife, the finger enters the V between blade and handle (third frame), and the hand then swings the knife around it. The clip was selected from trials without edge contact.}
+\label{fig:chaplin}
+\end{figure*}
+
+\subsection{Six tricks in one policy}
+\label{sec:six}
+
+We extend the commanded policy of Sec.~\ref{sec:unified} with the chaplin as a sixth command. The policy receives 18 further inputs that describe the V and the spin, which it ignores at first. It then continues with DAgger on two simulations at once: trick sequences, where the five-trick policy is the teacher, and chaplins, where the pickup policy and the chaplin expert are. Half of the chaplins start from closed grips that the new policy itself has produced. The resulting policy moves all 28 joints directly, with no handover between networks and no underlying controller. The chaplin can only be the last trick of a sequence, because nothing has yet learned to catch the knife out of the spin.
+
+Training took 70 minutes, the first 30 of them with teachers from an earlier stage of the chaplin training. The policy then keeps the chaplin going for 5\,s in 99.6\pct{} of 8192 trials after a closing, 99.8\pct{} after a reverse closing and 99.0\pct{} from the closed knife at rest. This is within half a percentage point of its two teachers. It also keeps the other five tricks: each succeeds in at least 99.7\pct{} of cases when it follows another trick. From rest, normal opening falls slightly, from 99.8\pct{} to 99.3\pct{}, and reverse opening from 99.5\pct{} to 98.7\pct{}. As a test of whole sequences, we drew ten random lists of six to ten tricks, each containing all six and ending with the chaplin. In 98.1\pct{} of 5120 trials, the policy completed its list and kept the knife orbiting for 2.5\,s.
 
 \section{How Predictable Is the Knife?}
 \label{sec:wm}
@@ -426,11 +523,11 @@ Low error on held-out expert data is thus not sufficient for training through th
 
 \section{Limitations}
 
-All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. We report one training seed per configuration, and we compare with no other zero-shot method. Blade contact is penalised but not excluded: in unsplit evaluations it occurs in 1.8 to 8.0\pct{} of time steps, depending on the task. The zero-shot agent's tricks are limited to opening, closing and their repetition, all in one direction of rotation.
+All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. We report one training seed per configuration, and we compare with no other zero-shot method. Blade contact is penalised but not excluded: in unsplit evaluations it occurs in 1.8 to 8.0\pct{} of time steps, depending on the task. The zero-shot agent's tricks are limited to opening, closing and their repetition, all in one direction of rotation; the other tricks have not been trained into it. The commanded policy exceeds our assumed limits for a robot arm in 43.9\pct{} of time steps. The spin of the chaplin cannot yet be stopped by a catch.
 
 \section{Conclusion}
 
-One agent, trained without task rewards on chained opening and closing experts, can hold, open, close and repeatedly flip a simulated butterfly knife when given only a reward function for each. It matches the experts on in-hand opening and on closing, and it flips far more reliably than a policy we trained directly for flipping. Success depends on staying close to expert data, and catching a knife from the air remains largely unsolved. The knife can also be flipped in the reverse direction by a second pair of experts, once each has been trained on the grips that the other leaves. A world model that is accurate on expert data was not enough to train a flipping policy by backpropagation. Another expert learned to keep the open knife spinning about its long axis. Natural next steps are training the agent on these new tricks, a flip reward that identifies completed flips, repeated training seeds, and transfer to hardware with a blunt training knife.
+One agent, trained without task rewards on chained opening and closing experts, can hold, open, close and repeatedly flip a simulated butterfly knife when given only a reward function for each. It matches the experts on in-hand opening and on closing, and it flips far more reliably than a policy we trained directly for flipping. Success depends on staying close to expert data, and catching a knife from the air remains largely unsolved. The knife can also be flipped in the reverse direction by a second pair of experts, once each has been trained on the grips that the other leaves. A world model that is accurate on expert data was not enough to train a flipping policy by backpropagation. Another expert learned to keep the open knife spinning about its long axis. A single policy that is told which trick to do performs all five of these tricks and chains them in almost any order, after imitation of the experts and reinforcement on random sequences. The chaplin became learnable from a closed grip once its two parts were trained together, backwards from the spin, and was then added to the same policy. Natural next steps are training the zero-shot agent on these new tricks, a catch out of the chaplin, a flip reward that identifies completed flips, repeated training seeds, and transfer to hardware with a blunt training knife.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

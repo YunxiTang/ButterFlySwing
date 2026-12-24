@@ -14,6 +14,9 @@ datasets/
 # full-size videos; the *_small.mp4 copies are tracked
 media/blender_long/studio/flip_long.mp4
 media/blender_rev/flip_rev.mp4
+media/blender_chaplin/
+media/blender_six/*
+!media/blender_six/*_small.mp4
 
 # LaTeX build files
 paper/*.aux

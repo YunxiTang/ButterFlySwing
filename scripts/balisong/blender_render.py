@@ -53,6 +53,8 @@ def parse() -> argparse.Namespace:
                    help="lighting preset from blender_lighting.py; default = the dome + soft key set")
     p.add_argument("--preset_scale", type=float, default=1.0, help="scale the preset's light positions")
     p.add_argument("--plain", action="store_true", help="no vignette and film grain (grain makes GIFs 3x larger)")
+    p.add_argument("--captions", action="store_true", help="show the commanded trick (export_six.py jsons)")
+    p.add_argument("--frames", type=int, nargs=2, help="only these video frames, as PNGs")
     p.add_argument("--preview", action="store_true")
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     return p.parse_args(argv)
@@ -521,6 +523,8 @@ def main() -> None:
     cy.samples = 24 if a.preview else a.samples
     cy.use_adaptive_sampling = True
     cy.use_denoising = True
+    cy.denoising_use_gpu = cy.device == "GPU"  # on the CPU it takes most of a frame's time
+    r.use_persistent_data = True  # keep the meshes on the GPU between frames
     cy.max_bounces = 8
     cy.glossy_bounces = 4
     if a.engine == "eevee":
@@ -552,8 +556,20 @@ def main() -> None:
     frames = out.parent / f"{out.stem}_frames"
     frames.mkdir(exist_ok=True)
     r.filepath = str(frames / "f_")
+    if a.frames:
+        sc.frame_start, sc.frame_end = a.frames
     bpy.ops.render.render(animation=True)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", "null" if a.plain else "vignette=angle=PI/4.5,noise=alls=3:allf=t",
+    if a.frames:
+        return
+    look = "null" if a.plain else "vignette=angle=PI/4.5,noise=alls=3:allf=t"
+    if a.captions:
+        s = json.loads((clip_dir / f"{a.clip}.json").read_text())
+        at = [x * dt / a.speed for x in s["given_at_step"]] + [1e6]
+        for k, name in enumerate(s["tricks"]):
+            text = {"open_rev": "reverse open", "close_rev": "reverse close"}.get(name, name).capitalize()
+            look += (f",drawtext=text='{k + 1}  {text}':x=w*0.05:y=h*0.9-th:fontsize=h/20:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.5"
+                     f":enable='gte(t,{at[k]:.3f})*lt(t,{at[k + 1]:.3f})'")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", look,
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "slow", str(out)], check=True)
     shutil.rmtree(frames)  # the frames are in the video now
     print("saved", out, flush=True)

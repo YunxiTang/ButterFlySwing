@@ -1,0 +1,193 @@
+{
+ "chaplin": {
+  "n": 8192,
+  "reached_V": 97.8,
+  "spun_1.5s": 97.2,
+  "spun_5s": 97.2,
+  "spun_5s_no_edge": 95.6,
+  "dropped_before": 1.1,
+  "turns_per_s": 5.18,
+  "edge_steps_way_in": 0.02
+ },
+ "close -> chaplin": {
+  "n": 8192,
+  "reached_V": 100.0,
+  "spun_1.5s": 99.6,
+  "spun_5s": 99.6,
+  "spun_5s_no_edge": 99.2,
+  "dropped_before": 0.0,
+  "turns_per_s": 5.22,
+  "edge_steps_way_in": 0.01
+ },
+ "close_rev -> chaplin": {
+  "n": 8192,
+  "reached_V": 100.0,
+  "spun_1.5s": 99.8,
+  "spun_5s": 99.8,
+  "spun_5s_no_edge": 99.6,
+  "dropped_before": 0.0,
+  "turns_per_s": 5.21,
+  "edge_steps_way_in": 0.0
+ },
+ "rest -> chaplin": {
+  "n": 8192,
+  "reached_V": 99.5,
+  "spun_1.5s": 99.0,
+  "spun_5s": 99.0,
+  "spun_5s_no_edge": 96.7,
+  "dropped_before": 0.2,
+  "turns_per_s": 5.09,
+  "edge_steps_way_in": 0.02
+ },
+ "open -> close": {
+  "n": 6364,
+  "success": 99.9,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.34,
+  "blade_contact_steps": 0.1,
+  "wrist_over_steps": 36.3
+ },
+ "open -> close_rev": {
+  "n": 6531,
+  "success": 99.9,
+  "dropped": 0.0,
+  "timed_out": 0.1,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.36,
+  "blade_contact_steps": 0.1,
+  "wrist_over_steps": 37.9
+ },
+ "open -> rollover": {
+  "n": 6661,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.44,
+  "blade_contact_steps": 0.0,
+  "wrist_over_steps": 46.0
+ },
+ "close -> open": {
+  "n": 8400,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.27,
+  "blade_contact_steps": 0.3,
+  "wrist_over_steps": 20.7
+ },
+ "close -> open_rev": {
+  "n": 8251,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.35,
+  "blade_contact_steps": 0.0,
+  "wrist_over_steps": 54.0
+ },
+ "open_rev -> close": {
+  "n": 6332,
+  "success": 99.7,
+  "dropped": 0.0,
+  "timed_out": 0.2,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.42,
+  "blade_contact_steps": 1.1,
+  "wrist_over_steps": 34.1
+ },
+ "open_rev -> close_rev": {
+  "n": 6314,
+  "success": 99.7,
+  "dropped": 0.1,
+  "timed_out": 0.2,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.43,
+  "blade_contact_steps": 0.3,
+  "wrist_over_steps": 30.8
+ },
+ "open_rev -> rollover": {
+  "n": 6300,
+  "success": 99.8,
+  "dropped": 0.2,
+  "timed_out": 0.1,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.5,
+  "blade_contact_steps": 0.1,
+  "wrist_over_steps": 47.7
+ },
+ "close_rev -> open": {
+  "n": 8370,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.28,
+  "blade_contact_steps": 0.2,
+  "wrist_over_steps": 17.8
+ },
+ "close_rev -> open_rev": {
+  "n": 8319,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.34,
+  "blade_contact_steps": 0.0,
+  "wrist_over_steps": 55.3
+ },
+ "rollover -> close": {
+  "n": 5722,
+  "success": 100.0,
+  "dropped": 0.0,
+  "timed_out": 0.0,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.32,
+  "blade_contact_steps": 0.0,
+  "wrist_over_steps": 27.4
+ },
+ "rollover -> close_rev": {
+  "n": 5681,
+  "success": 99.9,
+  "dropped": 0.0,
+  "timed_out": 0.1,
+  "ended_wrong_way": 0.1,
+  "mean_s": 0.34,
+  "blade_contact_steps": 0.0,
+  "wrist_over_steps": 37.6
+ },
+ "rest -> open": {
+  "n": 4186,
+  "success": 99.3,
+  "dropped": 0.4,
+  "timed_out": 0.3,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.48,
+  "blade_contact_steps": 0.6,
+  "wrist_over_steps": 66.8
+ },
+ "rest -> open_rev": {
+  "n": 4157,
+  "success": 98.7,
+  "dropped": 0.4,
+  "timed_out": 0.8,
+  "ended_wrong_way": 0.0,
+  "mean_s": 0.43,
+  "blade_contact_steps": 2.5,
+  "wrist_over_steps": 70.3
+ },
+ "all": {
+  "n": 91588,
+  "success": 99.8,
+  "dropped": 0.1,
+  "blade_contact_steps": 0.34,
+  "wrist_over_steps": 41.8,
+  "wrist_speed_p50_95_99": "0.25/0.40/0.50",
+  "wrist_acc_p50_95_99": "0.90/1.60/1.90",
+  "wrist_turn_speed_p50_95_99": "0.55/0.95/1.45",
+  "wrist_turn_acc_p50_95_99": "0.60/1.05/1.60"
+ }
+}
