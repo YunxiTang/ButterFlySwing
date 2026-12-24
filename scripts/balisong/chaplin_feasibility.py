@@ -176,6 +176,9 @@ class Chaplin:
         # tucked as far behind the knife's plane as it goes without touching the hand
         for j, v in (("CMC_FE", -0.17), ("CMC_AA", -0.34), ("MCP_FE", -0.5)):
             tgt[:, self.act[f"thumb_{j}"]] = v
+        if "fingers" in x:  # another pose for the fingers that do not carry the knife (N, 28; the other columns are not used)
+            rest = [i for n, i in self.act.items() if i >= 6 and not n.startswith("index")]
+            tgt[:, rest] = x["fingers"][:, rest]
         for n, j in (("mcp_fe", "index_MCP_FE"), ("mcp_aa", "index_MCP_AA"), ("pip", "index_PIP"), ("dip", "index_DIP")):
             tgt[:, self.act[j]] = x[n]
         pitch = x["pitch0"]

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 import tyro
 
-from scripts.balisong.train_chaplin import ACT, FREE, ChaplinEnv, PPOConfig, evaluate
+from scripts.balisong.train_chaplin import FREE, ChaplinEnv, PPOConfig, evaluate
 from scripts.balisong.train_chaplin import Args as TrainArgs
 from scripts.balisong.train_ppo import ActorCritic
 
@@ -51,11 +51,11 @@ def main(a: Args) -> None:
     ck = torch.load(a.checkpoint, weights_only=False)
     cfg = json.loads((Path(a.checkpoint).parent / "config.json").read_text())
     entry = cfg.get("entry", False) if a.start_speed is None else a.start_speed < 1
-    e = ChaplinEnv(TrainArgs(entry=entry, num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
+    e = ChaplinEnv(TrainArgs(entry=entry, grips=cfg.get("grips"), settle=cfg.get("settle", 0.0) if a.start_speed is None else 0.0, num_envs=a.num_envs, seed=a.seed, controller=cfg["controller"], combos=tuple(cfg["combos"]), finger_up=cfg["finger_up"],
                              sharpa_root=a.sharpa_root))
-    ac = ActorCritic(ck["obs_dim"], len(ACT), PPOConfig(**{**ck["ppo"], "hidden": tuple(ck["ppo"]["hidden"])})).to(e.dev)
+    ac = ActorCritic(ck["obs_dim"], len(e.names), PPOConfig(**{**ck["ppo"], "hidden": tuple(ck["ppo"]["hidden"])})).to(e.dev)
     ac.load_state_dict(ck["model"])
-    bank = e.build_bank(a.start_speed, a.start_speed) if a.start_speed else None
+    bank = None if a.start_speed is None else e.build_bank(a.start_speed, a.start_speed)
     r = evaluate(e, ac, FREE, round(a.seconds / e.dt), record=256, bank=bank)
     qpos, turns, life = r.pop("qpos"), r.pop("turns"), r.pop("life")
     print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()}))
