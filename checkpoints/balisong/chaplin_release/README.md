@@ -26,6 +26,12 @@ How it was made:
    minute 23, the best in the regular test on the kept-aside grips; that test was also used to choose it. Later ones were
    at 90-91% there while the training starts still improved, so more kinds of grip would help more than more time.
 
+To train again or go on, two more files are here:
+
+- `student.pt`: the copied swing-up from step 2, where step 3 starts (`train_chaplin.py --init`).
+- `grips.pt`: the grips from step 1 that `releases.pt` was made from (`make_chaplin_releases.py --grips`,
+  `chaplin_pickup_check.py --route closed --grips`).
+
 Limits: getting from an open grip to this grip is not covered; one spin direction, one knife orientation, one seed,
 simulation only. It is not a `play_policy.py` checkpoint; use:
 
