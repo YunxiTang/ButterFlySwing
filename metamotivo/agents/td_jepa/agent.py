@@ -38,6 +38,12 @@ class TDJEPAAgentTrainConfig(BaseConfig):
     bc_coeff: float = 0.0
     log_eigvals: bool = False
     scale_train_goals: bool = False
+    # data with trick labels (balisong dataset D): this share of the labelled samples gets the z of its own trick, inferred from
+    # that trick's reward with the current psi every trick_z_every updates, so that cloning teaches each z its own trick
+    trick_z_ratio: float = 0.0
+    trick_z_every: int = 100
+    trick_z_samples: int = 20_000
+    bc_unmatched: float = 1.0  # cloning weight of the samples whose z is not that of their own trick
 
 
 class TDJEPAAgentConfig(BaseConfig):
@@ -133,6 +139,7 @@ class TDJEPAAgent:
             self._psi_mlp_encoder_paramlist = tuple(x for x in self._model._psi_mlp_encoder.parameters())
             self._target_psi_mlp_encoder_paramlist = tuple(x for x in self._model._target_psi_mlp_encoder.parameters())
 
+        self.trick_z = None
         # precompute some useful variables
         self.off_diag = 1 - torch.eye(self.cfg.train.batch_size, self.cfg.train.batch_size, device=self.device)
         self.off_diag_sum = self.off_diag.sum()
@@ -210,6 +217,15 @@ class TDJEPAAgent:
         phi_obs, phi_next_obs, psi_obs, psi_next_obs = self.encode_image(obs, next_obs)
 
         z = self.sample_mixed_z(train_goal=psi_next_obs).clone()
+        bc = {}
+        if self.cfg.train.trick_z_ratio > 0:
+            if step % self.cfg.train.trick_z_every == 0 or self.trick_z is None:
+                self.trick_z = self.infer_trick_z(replay_buffer["train"].sample(self.cfg.train.trick_z_samples)["next"])
+            trick = batch["trick"].to(self.device).squeeze(-1)
+            matched = (trick >= 0) & (torch.rand(len(trick), device=self.device) < self.cfg.train.trick_z_ratio)
+            z = torch.where(matched[:, None], self.trick_z[trick.clamp(min=0)], z)
+            bc = {"bc_action": batch["bc_action"].to(self.device),
+                  "bc_weight": torch.where(matched, 1.0, self.cfg.train.bc_unmatched)[:, None]}
 
         metrics = self.update_tdjepa(
             phi_obs=phi_obs,
@@ -239,6 +255,7 @@ class TDJEPAAgent:
                 phi_obs=phi_obs.detach(),
                 action=action,
                 z=z,
+                **bc,
             )
         )
 
@@ -254,6 +271,15 @@ class TDJEPAAgent:
                 )
 
         return metrics
+
+    @torch.no_grad()
+    def infer_trick_z(self, nxt: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """(tricks, z_dim): least squares of every trick's reward on psi, as BaseModel.reward_inference does for one."""
+        r = nxt["trick_reward"].to(self.device)
+        ok = r.isfinite().all(-1)
+        with eval_mode(self._model):
+            psi = self._model.psi(nxt["observation"].to(self.device)[ok])
+        return self._model.project_z(torch.linalg.lstsq(psi, r[ok]).solution.T).clone()
 
     def sample_action_from_latent(self, latent: torch.Tensor, z: torch.Tensor, mean: bool = False) -> torch.Tensor:
         dist = self._model._actor(latent, z, self._model.cfg.actor_std)
@@ -428,6 +454,8 @@ class TDJEPAAgent:
         phi_obs: torch.Tensor,
         action: torch.Tensor,
         z: torch.Tensor,
+        bc_action: torch.Tensor | None = None,
+        bc_weight: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
         with torch.no_grad():
             phi_enc = self._model._phi_mlp_encoder(phi_obs)
@@ -442,7 +470,10 @@ class TDJEPAAgent:
         # compute bc loss
         bc_error = torch.tensor([0.0], device=z.device)
         if self.cfg.train.bc_coeff > 0:
-            bc_error = F.mse_loss(actor_action, action)
+            if bc_action is None:
+                bc_error = F.mse_loss(actor_action, action)
+            else:
+                bc_error = ((actor_action - bc_action).pow(2) * bc_weight).mean()
             bc_loss = self.cfg.train.bc_coeff * bc_error
             actor_loss = (actor_loss / Qs.abs().mean().detach()) + bc_loss
 

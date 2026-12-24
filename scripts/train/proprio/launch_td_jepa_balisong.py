@@ -76,6 +76,9 @@ class LaunchArgs:
     # behaviour-cloning weight on the actor (TD3+BC style). 0 suits broad exploration data; the expert-heavy
     # balisong data needs it, as OGBench does (0.3 / 3.0 in launch_td_jepa_ogbench.py)
     bc_coeff: float | None = None
+    # dataset D: share of samples trained with their own trick's z, and the cloning weight of the others
+    trick_z_ratio: float | None = None
+    bc_unmatched: float | None = None
     workdir_root: str = "runs/td_jepa_balisong"
     num_train_steps: int | None = None
     eval_every_steps: int | None = None
@@ -96,6 +99,9 @@ def main(args: LaunchArgs):
     base_cfg["data"]["dataset_root"] = args.data_path
     if args.bc_coeff is not None:
         base_cfg["agent"]["train"]["bc_coeff"] = args.bc_coeff
+    for k in ("trick_z_ratio", "bc_unmatched"):
+        if getattr(args, k) is not None:
+            base_cfg["agent"]["train"][k] = getattr(args, k)
     if args.datasets is not None:
         base_cfg["data"]["datasets"] = list(args.datasets)
     if args.num_train_steps is not None:

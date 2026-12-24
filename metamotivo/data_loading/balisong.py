@@ -3,7 +3,8 @@
 Each dataset lives in <dataset_root>/<name>/buffer/*.npz (one episode per file, recorder.py layout; the
 file name ends in _<num transitions>.npz). Several datasets are loaded into one DictBuffer, in chunks so
 host memory stays at about one chunk (the full B+C buffer is ~11M transitions, ~14 GB on the device).
-Only the next-state physics is kept (for reward inference in evaluations/balisong.py).
+Dataset D also labels every transition with its trick; the "open" and "close" episodes of C get theirs from the file
+name, everything else is -1. Only the next-state physics is kept (for reward inference in evaluations/balisong.py).
 """
 
 
@@ -12,31 +13,48 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from metamotivo.buffers.transition import DictBuffer
 from metamotivo.data_loading.base import BaseDataConfig
+from metamotivo.envs.balisong.trick_rewards import TRICKS, trick_rewards, unpack_knife
 
 
 def _episode_len(f: Path) -> int:
     return int(f.stem.rsplit("_", 1)[1])
 
 
+def _trick_fields(f: Path, d) -> tuple[dict, dict]:
+    """Fields for the trick-matched task vectors (agents/td_jepa): (per transition, next state)."""
+    n = len(d["action"]) - 1
+    if "trick" in d:
+        r = trick_rewards(unpack_knife(torch.from_numpy(d["knife"][1:]))).numpy()
+        return ({"trick": d["trick"][1:].astype(np.int64), "bc_action": d["clean_action"][1:].astype(np.float32)},
+                {"trick_reward": r.astype(np.float32)})
+    tag = f.stem.split("_")[1]
+    trick = np.full((n, 1), TRICKS.index(tag) if tag in TRICKS else -1, dtype=np.int64)
+    return {"trick": trick, "bc_action": d["action"][1:].astype(np.float32)}, {"trick_reward": np.full((n, len(TRICKS)), np.nan, dtype=np.float32)}
+
+
 def _load_episode(f: Path) -> dict:
     d = np.load(f)
+    now, after = _trick_fields(f, d)
     return {
+        **now,
         "observation": d["observation"][:-1].astype(np.float32),
         "action": d["action"][1:].astype(np.float32),
         "next": {
             "observation": d["observation"][1:].astype(np.float32),
             "terminated": (1 - d["discount"][1:]).astype(bool),
             "physics": d["physics"][1:].astype(np.float32),
+            **after,
         },
     }
 
 
 def _concat(eps: list[dict]) -> dict:
-    out = {k: np.concatenate([e[k] for e in eps]) for k in ("observation", "action")}
-    out["next"] = {k: np.concatenate([e["next"][k] for e in eps]) for k in ("observation", "terminated", "physics")}
+    out = {k: np.concatenate([e[k] for e in eps]) for k in eps[0] if k != "next"}
+    out["next"] = {k: np.concatenate([e["next"][k] for e in eps]) for k in eps[0]["next"]}
     return out
 
 
