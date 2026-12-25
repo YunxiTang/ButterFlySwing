@@ -26,3 +26,5 @@ paper/*.fdb_latexmk
 paper/*.fls
 paper/*.log
 paper/*.out
+media/blender_exit/*
+!media/blender_exit/*_small.mp4

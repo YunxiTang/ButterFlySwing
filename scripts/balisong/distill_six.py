@@ -6,6 +6,14 @@ policy itself drives): random trick sequences, where the five-trick policy is th
 knife, where the pickup policy and then the chaplin expert are (train_pickup.py). It moves all 28 joints itself, without
 the controller below the chaplin expert.
 
+A third set of worlds (not with --no-exits) starts in a chaplin of the policy itself with an opening commanded, the one trick that can
+follow it. A catch expert teaches it to bring the knife back into the palm, open, and a five-trick policy that has practised
+from those grips (ppo_commanded.py --caught) teaches the tricks after that.
+
+Some finished tricks stay commanded for a while (--p_hold), or are commanded again (--p_again), so that the policy learns to
+keep the knife while it waits for the next command. The five-trick policy loses the knife itself after some of them, see
+WaitTeacher.
+
     MUJOCO_GL=egl python -m scripts.balisong.distill_six --run_dir runs/six/d1
     MUJOCO_GL=egl python -m scripts.balisong.distill_six --eval checkpoints/balisong/six_tricks/six_tricks.pt
 """
@@ -19,15 +27,18 @@ from pathlib import Path
 import torch
 import tyro
 
+from metamotivo.envs.balisong.tasks import DirectedClosing
 from metamotivo.envs.balisong.warp_env import N_HAND
 from scripts.balisong import train_pickup as tp
-from scripts.balisong.distill_commanded import COMMANDED_DIM, commanded_obs
+from scripts.balisong.chain_experts import Expert
+from scripts.balisong.distill_commanded import COMMANDED_DIM, MEMORY_DIM, commanded_obs
 from scripts.balisong.train_ppo import ActorCritic, PPOConfig
-from scripts.balisong.trick_sequences import TRICKS, Score, TrickSequences, show
+from scripts.balisong.trick_sequences import OPENS, TRICKS, Score, TrickSequences, show
 
 SIX = (*TRICKS, "chaplin")
 N_CHAPLIN = 1 + 2 + tp.N_V + 6
 SIX_DIM = COMMANDED_DIM + N_CHAPLIN
+SETTLED = 10  # steps of success after which a trick counts as finished
 
 
 class ChaplinWorlds(tp.PickupEnv):
@@ -72,6 +83,8 @@ class OwnGrips:
         e = self.seq.env
         for k in self.SOURCES:
             w = out["new"] & (self.seq.prev == k)
+            if "caught" in out:  # only after a proper closing trick
+                w &= out["success"] & ~out["caught"] & ~self.seq.any_way
             i = w.nonzero().squeeze(-1)[:200]
             if len(i):
                 self.rows[k] = (self.rows[k] + [(e.qpos[i].clone(), e.qvel[i].clone(), e.ctrl[i].clone())])[-200:]
@@ -83,6 +96,99 @@ class OwnGrips:
         return {"qpos": q, "qvel": v, "act": u}
 
 
+class WaitTeacher:
+    """The five-trick policy, made to keep the knife when a finished trick stays commanded. Left alone it loses most knives
+    3-5 s after a close, but not if the close is commanded again and again: so its memory of the turn restarts all the time
+    then. After a reverse opening that stays commanded or is commanded again, `hold` (the five-trick policy of checkpoints/)
+    keeps the open knife as if after an opening."""
+
+    def __init__(self, five: ActorCritic, hold: ActorCritic, seq: TrickSequences):
+        self.five, self.hold, self.seq = five, hold, seq
+        self.k_open, self.k_rev, self.k_close = (TRICKS.index(k) for k in ("open", "open_rev", "close"))
+        self.again = DirectedClosing(-1.0)
+        self.restart()
+
+    def restart(self) -> None:
+        self.settled = torch.zeros(self.seq.N, dtype=torch.bool, device=self.seq.dev)
+        self.again.reset(None, self.seq.state)
+
+    def act(self) -> torch.Tensor:
+        x, cmd = commanded_obs(self.seq), self.seq.cmd
+        w = self.settled & (cmd == self.k_close)
+        x[w, -MEMORY_DIM : -MEMORY_DIM + 3] = self.again.features()[w]
+        y = self.five.act(x, True)
+        w = (self.settled | (self.seq.prev == self.k_rev)) & (cmd == self.k_rev)  # left standing, or sent again
+        f = self.seq.judges[self.k_open].features()
+        x[w, -MEMORY_DIM - len(TRICKS) :] = 0
+        x[w, -MEMORY_DIM - len(TRICKS) + self.k_open] = 1
+        x[w, -MEMORY_DIM : -MEMORY_DIM + f.shape[1]] = torch.cat([f[:, :1].abs(), f[:, 1:]], -1)[w]
+        return torch.where(w[:, None], self.hold.act(x, True), y)
+
+    def observe(self, o: dict) -> None:
+        """After every step."""
+        s, new = self.seq.state, o["new"]
+        self.again(dict(o["state"]))
+        self.settled = (self.settled | (self.seq.streak >= SETTLED)) & ~new
+        now = {k: torch.where(new.view(-1, *[1] * (v.dim() - 1)), s[k], v) for k, v in o["state"].items() if k in s}
+        self.again.reset(new | (self.settled & (self.seq.since % SETTLED == 0)), now)
+
+
+class ExitWorlds(TrickSequences):
+    """Trick sequences that start in a chaplin. The first command is an opening (either one: a caught knife has no turn to
+    count), done once the knife is open in the palm; ordinary tricks follow, and after some of them the world goes back to a
+    spin. (Catching it closed also works, but a quarter of those grips are no use to the next trick.)"""
+
+    def __init__(self, num_envs: int, device: str, seed: int, back: float = 0.3):
+        super().__init__(num_envs, device, seed)
+        self.back, self.spins, self.own = back, [], False
+        self.env.cfg = dataclasses.replace(self.env.cfg, drop_below=0.2, drop_distance=0.35)  # the spin is far from the palm
+
+    def add_spins(self, cha: ChaplinWorlds, p: float = 0.02) -> None:
+        """Collect starts from chaplins that are under way."""
+        w = (cha.mode & (cha.age > 30) & (torch.rand(cha.N, device=self.dev) < p)).nonzero().squeeze(-1)[:400]
+        x = tuple(v[w].clone() for v in (cha.env.qpos, cha.env.qvel, cha.env.ctrl))
+        good = torch.isfinite(x[0]).all(-1) & torch.isfinite(x[1]).all(-1)
+        if good.any():
+            self.spins = (self.spins + [tuple(v[good] for v in x)])[-200:]
+
+    def use_spins(self) -> None:
+        self.env.bank_qpos, self.env.bank_qvel, self.env.bank_act = (torch.cat(x) for x in zip(*self.spins))
+
+    def _spin(self, w: torch.Tensor) -> None:
+        self.any_way |= w
+        self.cmd = torch.where(w, OPENS[0] + (OPENS[1] - OPENS[0]) * torch.randint(0, 2, (self.N,), device=self.dev, generator=self.gen), self.cmd)
+
+    def restart(self, mask: torch.Tensor) -> None:
+        super().restart(mask)
+        self._spin(mask)
+
+    def step(self, action: torch.Tensor) -> dict:
+        o = super().step(action)
+        o["caught"] = o["success"] & self.any_way
+        o["was_catch"] = self.any_way.clone()
+        self.any_way = self.any_way & ~o["new"]
+        self._spin(o["new"] & ~o["success"])  # dropped or late: the simulator has put it back into a spin
+        if self.back:
+            again = o["success"] & ~o["caught"] & (torch.rand(self.N, device=self.dev) < self.back)
+            if again.any():
+                self.restart(again)
+        return o
+
+
+class ExitTeacher:
+    """The catch expert until the knife is caught, the five-trick policy that knows its grips afterwards."""
+
+    def __init__(self, seq: ExitWorlds, five: ActorCritic, hold: ActorCritic, catch: str):
+        self.seq, self.after, self.catch = seq, WaitTeacher(five, hold, seq), Expert(catch, seq.dev)
+
+    def restart(self) -> None:
+        self.after.restart()
+        self.catch.reset(None, self.seq.state)
+
+    def act(self) -> torch.Tensor:
+        return torch.where(self.seq.any_way[:, None], self.catch.act(self.seq.obs, True).clamp(-1, 1), self.after.act())
+
+
 def five_obs(seq: TrickSequences) -> torch.Tensor:
     return torch.cat([commanded_obs(seq), torch.zeros(seq.N, N_CHAPLIN, device=seq.dev)], -1)
 
@@ -90,8 +196,9 @@ def five_obs(seq: TrickSequences) -> torch.Tensor:
 @dataclasses.dataclass
 class Args:
     pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup.pt"
-    five: str = "checkpoints/balisong/five_tricks/five_tricks.pt"
+    five: str = "checkpoints/balisong/chaplin_exit/five_after_catch.pt"
     run_dir: str = "runs/six/d1"
+    hold_five: str = "checkpoints/balisong/five_tricks/five_tricks.pt"  # see WaitTeacher
     init: str | None = None  # continue from this six-trick checkpoint
     eval: str | None = None
     num_envs: int = 8192  # of each kind
@@ -105,6 +212,12 @@ class Args:
     teacher_share: float = 0.15  # of the time: the experts drive the chaplin worlds at first (all of the time at the start)
     noise: float = 0.08  # on half of the worlds
     spin_steps: int = 300
+    p_hold: float = 0.35  # share of commands that go on after the trick is finished, for a time drawn from `hold` (steps)
+    hold: tuple[int, int] = (20, 400)
+    p_again: float = 0.1  # share of finished tricks that are commanded again at once
+    exits: bool = True  # also learn the way out of the chaplin
+    exit_five: str = "checkpoints/balisong/chaplin_exit/five_after_catch.pt"
+    catch: str = "checkpoints/balisong/chaplin_exit/catch_open.pt"
     eval_every: float = 8.0  # minutes
     seed: int = 0
 
@@ -164,6 +277,76 @@ def test_after(ac: ActorCritic, seq: TrickSequences, cha: ChaplinWorlds) -> dict
 
 
 @torch.no_grad()
+def test_wait(ac: ActorCritic, seq: TrickSequences, steps: int = 800) -> dict:
+    """How often the knife is still in the hand when a finished trick stays commanded, or is commanded again and again."""
+    lists = {"open": ["open"], "open_rev": ["open_rev"], "close": ["open", "close"], "close_rev": ["open_rev", "close_rev"], "rollover": ["open", "rollover"]}
+    keep, seq.limit, r = (seq.switch_after, seq.limit), 10**9, {}
+    for again in (False, True):
+        for name, x in lists.items():
+            K, plan = len(x), torch.tensor([TRICKS.index(k) for k in (*x, x[-1])], device=seq.dev)
+            seq.restart(torch.ones(seq.N, dtype=torch.bool, device=seq.dev))
+            n, bad = torch.zeros(seq.N, dtype=torch.long, device=seq.dev), torch.zeros(seq.N, dtype=torch.bool, device=seq.dev)
+            waited, lost = torch.zeros(seq.N, device=seq.dev), torch.full((seq.N,), 1e9, device=seq.dev)
+            seq.cmd = plan[n]
+            for _ in range(steps):
+                seq.switch_after = SETTLED if again else torch.where(n >= K - 1, 10**6, SETTLED)
+                o, done = seq.step(ac.act(five_obs(seq), True)), n >= K
+                waited += done
+                bad |= o["dropped"] & ~done
+                lost = torch.where(o["dropped"] & done & (lost > 1e8), waited, lost)
+                n += (o["success"] | ((n == K - 1) & (seq.streak >= SETTLED))) & ~done & ~bad
+                seq.cmd = plan[n]
+            ok = (n >= K) & ~bad
+            r[f"{name}, {'again' if again else 'wait'}"] = {f"kept_{s}s": round(100 * (lost[ok] > 100 * s).float().mean().item(), 1) for s in (0.5, 1, 2, 3, 5)}
+    seq.switch_after, seq.limit = keep
+    seq.restart(torch.ones(seq.N, dtype=torch.bool, device=seq.dev))
+    return r
+
+
+@torch.no_grad()
+def test_exit(ac: ActorCritic, seq: ExitWorlds, cha: ChaplinWorlds, hold: int = 0, steps: int = 1100) -> dict:
+    """Spin -> opening -> two more tricks, all by the policy, in fresh spins of its own. The first one stays
+    commanded for `hold` steps after it is done."""
+    everyone, r = torch.ones(seq.N, dtype=torch.bool, device=seq.dev), {}
+    keep, seq.spins, spin = (seq.spins, seq.back, seq.limit, seq.switch_after, cha.p.spin_steps), [], 10**9
+    cha.p.spin_steps, seq.back, seq.limit = spin, 0.0, 10**9
+    cha.restart(everyone)
+    for _ in range(400):
+        _, done, _ = cha.step(ac.act(cha.six_obs(), True))
+        cha.restart(done)
+        seq.add_spins(cha)
+    lists = (("open", "close", "open"), ("open", "close_rev", "open_rev"), ("open", "rollover", "close"), ("open_rev", "rollover", "close_rev"),
+             ("open_rev", "close", "open_rev"))
+    if seq.spins:
+        seq.use_spins()
+    for x in lists if seq.spins else ():  # a policy without a single spin has nothing to leave
+        plan = torch.tensor([TRICKS.index(k) for k in (*x, x[-1])], device=seq.dev)
+        seq.restart(everyone)
+        n, dead, first = torch.zeros(seq.N, dtype=torch.long, device=seq.dev), ~everyone, torch.zeros(seq.N, device=seq.dev)
+        cut, over, on_steps = (torch.zeros(seq.N, device=seq.dev) for _ in range(3))
+        seq.cmd = plan[n]
+        for t in range(steps + hold):
+            seq.switch_after = torch.where(n == 0, SETTLED + hold, SETTLED)
+            on = (n == 0) & ~dead & (seq.streak == 0)
+            o = seq.step(ac.act(five_obs(seq), True))
+            cut, over, on_steps = cut + (o["cut"] & on), over + ((o["wrist"] > 1).any(-1) & on), on_steps + on
+            dead |= o["dropped"] & (n < 3)
+            won = o["success"] & ~dead & (n < 3)
+            first += won * (n == 0) * (t + 1 - hold)
+            n += won
+            seq.cmd = plan[n]
+        p = lambda q: round(100 * q.float().mean().item(), 1)  # noqa: E731
+        r[f"chaplin -> {' -> '.join(x)}" + (f", {hold / 100:.0f} s wait" if hold else "")] = {
+            "n": seq.N, "caught": p(n >= 1), "then_1": p(n >= 2), "then_2": p(n >= 3), "dropped": p(dead), "catch_median_s": round(first[n >= 1].median().item() / 100, 2) if (n >= 1).any() else 0.0,
+            "blade_contact_steps_catch": round(100 * (cut.sum() / on_steps.sum()).item(), 1), "wrist_over_steps_catch": round(100 * (over.sum() / on_steps.sum()).item(), 1)}
+    seq.spins, seq.back, seq.limit, seq.switch_after, cha.p.spin_steps = keep
+    if seq.spins:
+        seq.use_spins()
+    cha.restart(everyone)
+    return r
+
+
+@torch.no_grad()
 def widen(ac: ActorCritic, src: dict[str, torch.Tensor]) -> None:
     """The five-trick policy with inputs it ignores at first."""
     for k, t in ac.state_dict().items():
@@ -180,6 +363,13 @@ def widen(ac: ActorCritic, src: dict[str, torch.Tensor]) -> None:
             t[:, : v.shape[1]] = v
 
 
+def load_policy(path: str, dev) -> ActorCritic:
+    ck = torch.load(path, map_location=dev, weights_only=False)
+    ac = ActorCritic(ck["obs_dim"], N_HAND, PPOConfig(**ck["ppo"])).to(dev)
+    ac.load_state_dict(ck["model"])
+    return ac
+
+
 def main(a: Args) -> None:
     dev = "cuda:0"  # choose the GPU with CUDA_VISIBLE_DEVICES
     torch.manual_seed(a.seed)
@@ -193,8 +383,11 @@ def main(a: Args) -> None:
     widen(ac, ck["model"])
     if a.eval or a.init:
         ac.load_state_dict(torch.load(a.eval or a.init, map_location=dev, weights_only=False)["model"])
+    out_seq = ExitWorlds(a.num_envs, dev, a.seed + (2000 if a.eval else 1)) if a.exits else None
     if a.eval:
-        r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq)}
+        r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq), **test_wait(ac, seq)}
+        if out_seq:
+            r |= test_exit(ac, out_seq, cha) | test_exit(ac, out_seq, cha, 200)
         show(r)
         Path(a.eval).with_suffix(".eval.json").write_text(json.dumps(r, indent=1))
         return
@@ -204,11 +397,40 @@ def main(a: Args) -> None:
     show({"teachers, chaplin": test_chaplin(cha.label, cha)})
     opt = torch.optim.Adam(ac.actor.parameters(), lr=a.lr)
     size = a.buffer // a.num_envs * a.num_envs
-    X, Y = torch.zeros((2, size, SIX_DIM), device=dev), torch.zeros((2, size, N_HAND), device=dev)
+    kinds = 3 if a.exits else 2
+    X, Y = torch.zeros((kinds, size, SIX_DIM), device=dev), torch.zeros((kinds, size, N_HAND), device=dev)
     own, recorded = OwnGrips(seq), cha.rest
     head = filled = it = 0
     noisy = (torch.arange(a.num_envs, device=dev) % 2 == 0).float()[:, None]
-    loss_sum, stats = torch.zeros(2, device=dev), torch.zeros(4, device=dev)
+    loss_sum, stats = torch.zeros(kinds, device=dev), torch.zeros(4, device=dev)
+    hold = load_policy(a.hold_five, dev)
+    teacher = WaitTeacher(five, hold, seq)
+    out_stats = torch.zeros(4, device=dev)  # catches ended, done; later tricks ended, done
+    if a.exits:
+        out_own = OwnGrips(out_seq, 3000)
+        out_teacher = ExitTeacher(out_seq, load_policy(a.exit_five, dev), hold, a.catch)
+        with torch.no_grad():
+            for _ in range(200):  # the first spins; a new policy cannot do them yet
+                _, done, _ = cha.step(ac.act(cha.six_obs(), True) if a.init else cha.label())
+                cha.restart(done)
+                out_seq.add_spins(cha)
+
+    def draw_hold() -> torch.Tensor:
+        u = torch.rand(a.num_envs, device=dev)
+        return SETTLED + torch.randint(a.hold[0], a.hold[1] + 1, (a.num_envs,), device=dev) * (u < a.p_hold)
+
+    def training(on: bool) -> None:
+        """The sequences with waits, or as in the tests: a new command at once."""
+        seq.switch_after, seq.limit = (draw_hold(), 300 + a.hold[1]) if on else (SETTLED, 300)
+        seq.restart(torch.ones(seq.N, dtype=torch.bool, device=dev))
+        teacher.restart()
+        if a.exits and on:
+            out_seq.switch_after, out_seq.limit = draw_hold(), 300 + a.hold[1]
+            out_seq.use_spins()
+            out_seq.restart(torch.ones(seq.N, dtype=torch.bool, device=dev))
+            out_teacher.restart()
+
+    training(True)
     t0 = last_eval = time.time()
     while (el := (time.time() - t0) / 60) < a.minutes:
         frac = el / a.minutes
@@ -218,19 +440,34 @@ def main(a: Args) -> None:
         with torch.no_grad():
             by_teacher = torch.rand(a.num_envs, 1, device=dev) < p_teacher
             for _ in range(a.horizon):
-                x5, y5 = five_obs(seq), five.act(commanded_obs(seq), True)
+                x5, y5 = five_obs(seq), teacher.act()
                 x6, y6 = cha.six_obs(), cha.label()
                 X[0, head : head + a.num_envs], Y[0, head : head + a.num_envs] = x5, y5
                 X[1, head : head + a.num_envs], Y[1, head : head + a.num_envs] = x6, y6
+                if a.exits:
+                    x7, y7 = five_obs(out_seq), out_teacher.act()
+                    X[2, head : head + a.num_envs], Y[2, head : head + a.num_envs] = x7, y7
+                    o = out_seq.step(ac.act(x7, True) + a.noise * noisy * torch.randn_like(y7))
+                    out_teacher.after.observe(o)
+                    c = o["was_catch"]
+                    out_stats += torch.stack([(k & o["new"]).sum() for k in (c, c & o["success"], ~c, ~c & o["success"])])
+                    if o["new"].any():
+                        out_seq.switch_after = torch.where(o["new"], draw_hold(), out_seq.switch_after)
+                    out_seq.add_spins(cha, 0.002)
+                    out_own.add(o)
                 head, filled = (head + a.num_envs) % size, min(filled + a.num_envs, size)
                 o = seq.step(ac.act(x5, True) + a.noise * noisy * torch.randn_like(y5))
                 own.add(o)
+                teacher.observe(o)
+                if o["new"].any():
+                    seq.switch_after = torch.where(o["new"], draw_hold(), seq.switch_after)
+                    seq.cmd = torch.where(o["success"] & (torch.rand(a.num_envs, device=dev) < a.p_again), o["cmd"], seq.cmd)
                 _, done, info = cha.step(torch.where(by_teacher, y6, ac.act(x6, True)) + a.noise * noisy * torch.randn_like(y6))
                 stats += torch.stack([(k & done).sum() for k in (done, info["won"], info["lost"], info["dropped"])])
                 cha.restart(done)
         for _ in range(a.updates):
-            i = torch.randint(0, filled, (2, a.batch // 2), device=dev)
-            e = torch.stack([(ac.actor(ac.obs_norm(X[k][i[k]])) - Y[k][i[k]]).pow(2).mean() for k in (0, 1)])
+            i = torch.randint(0, filled, (kinds, a.batch // 2), device=dev)
+            e = torch.stack([(ac.actor(ac.obs_norm(X[k][i[k]])) - Y[k][i[k]]).pow(2).mean() for k in range(kinds)])
             opt.zero_grad(set_to_none=True)
             e.mean().backward()
             torch.nn.utils.clip_grad_norm_(ac.actor.parameters(), 1.0)
@@ -238,21 +475,30 @@ def main(a: Args) -> None:
             loss_sum += e.detach()
         it += 1
         if it % 10 == 0:  # half recorded grips, half its own
-            b = [x for k in own.SOURCES if (x := own.bank(k)) is not None]
+            b = [x for w in ([own, out_own] if a.exits else [own]) for k in w.SOURCES if (x := w.bank(k)) is not None]
             j = torch.randint(0, len(recorded["qpos"]), (sum(len(x["qpos"]) for x in b),), device=dev)
             cha.rest = {k: torch.cat([recorded[k][j], *(x[k] for x in b)]) for k in recorded}
+            if a.exits:
+                out_seq.use_spins()
         if it % 20 == 0:
             m, n = (loss_sum / 20 / a.updates).tolist(), stats[0].clamp(min=1)
             print(json.dumps({"min": round(el, 1), "iter": it, "teacher": round(p_teacher, 2), "mse_five": round(m[0], 5), "mse_chaplin": round(m[1], 5),
-                              **{f"train_{k}": round(100 * (v / n).item(), 1) for k, v in zip(("spun", "lost", "dropped"), stats[1:])}}), flush=True)
+                              **{f"train_{k}": round(100 * (v / n).item(), 1) for k, v in zip(("spun", "lost", "dropped"), stats[1:])},
+                              **({"mse_exit": round(m[2], 5), "train_caught": round(100 * (out_stats[1] / out_stats[0].clamp(min=1)).item(), 1),
+                                  "train_after": round(100 * (out_stats[3] / out_stats[2].clamp(min=1)).item(), 1)} if a.exits else {})}), flush=True)
+            out_stats.zero_()
             loss_sum.zero_()
             stats.zero_()
         if time.time() - last_eval > 60 * a.eval_every or (time.time() - t0) / 60 >= a.minutes:
-            r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq)}
+            training(False)
+            r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq), **test_wait(ac, seq)}
+            if a.exits:
+                r |= test_exit(ac, out_seq, cha)
+            training(True)
             torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(cfg), "task": "six", "tricks": SIX, "obs_dim": SIX_DIM}, out / "latest.pt")
             (out / f"eval_{round(el):03d}.json").write_text(json.dumps(r, indent=1))
             print(f"== the policy alone after {el:.0f} min")
-            show({k: v for k, v in r.items() if "chaplin" in k or k == "all"})
+            show({k: v for k, v in r.items() if "chaplin" in k or k == "all" or "kept_1s" in v})
             last_eval = time.time()
     show(r)
     print("done", flush=True)

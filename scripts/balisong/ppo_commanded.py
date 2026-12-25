@@ -60,6 +60,8 @@ class Args:
     reward_scale: float = 0.1
     restart_share: float = 0.0  # share of worlds put back at rest after every rollout; a good policy hardly ever fails,
     # so without this it stops practising the start from rest
+    caught: str | None = None  # grips after a catch out of the chaplin (chaplin_exit.py): starts of some of these worlds
+    caught_share: float = 0.6
     teacher_coef: float = 1.0  # squared distance to the expert's action, falls to 0 over `teacher_decay` of the run
     teacher_decay: float = 0.5
     good_pair: float = 0.85  # pairs on which the experts succeed at least this often are kept near them
@@ -104,6 +106,7 @@ def main(a: Args) -> None:
         seq.weights = seq.allowed * (0.2 + 1 - rate)
 
     set_weights()
+    caught = {k: v.to(dev) for k, v in torch.load(a.caught).items()} if a.caught else None
     buf = {k: torch.zeros((T, N, *d), device=dev) for k, d in dict(x=(COMMANDED_DIM + 1,), a=(N_HAND,), y=(N_HAND,), keep=(), logp=(),
                                                                  r=(), done=(), v=()).items()}
     value_in = lambda: torch.cat([ac.obs_norm(commanded_obs(seq)), (seq.since / seq.limit)[:, None]], -1)  # noqa: E731
@@ -137,6 +140,8 @@ def main(a: Args) -> None:
             if a.restart_share > 0:  # after the bootstrap value, so it counts as a cut, not as a failure
                 back = torch.rand(N, device=dev) < a.restart_share
                 seq.restart(back)
+                if caught:
+                    seq.start_from(back & (torch.rand(N, device=dev) < a.caught_share), caught)
                 for x in teach.ex:
                     x.reset(back, seq.state)
                 pot, fresh = torch.where(back, seq.potential(seq.state), pot), fresh | back

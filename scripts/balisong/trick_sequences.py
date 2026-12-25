@@ -50,6 +50,7 @@ class TrickSequences:
             for k in OPENS if prev in (REST, *CLOSES) else (*CLOSES, *ROLLS):
                 self.allowed[prev, k] = float(prev not in ROLLS or k not in ROLLS)  # not two rollovers in a row
         self.weights = self.allowed.clone()
+        self.any_way = torch.zeros(num_envs, dtype=torch.bool, device=self.dev)  # worlds where the turn does not matter (ExitWorlds)
         self.stop_wrong = False  # also end a trick as failed once it was finished turning the wrong way
         self.obs = self.env.reset()
         self.cmd = self._draw(torch.full((num_envs,), REST, device=self.dev))
@@ -73,6 +74,19 @@ class TrickSequences:
         self.state = self.env.knife_state()
         for j in self.judges:
             j.reset(mask, self.state)
+
+    def start_from(self, mask: torch.Tensor, bank: dict[str, torch.Tensor]) -> None:
+        """Put these worlds in random states of the bank (qpos, qvel, act), which trick bank["prev"] ended in, with a new command."""
+        j = torch.randint(0, len(bank["qpos"]), (int(mask.sum()),), device=self.dev, generator=self.gen)
+        if len(j) == 0:
+            return
+        self.obs = self.env.reset_to(mask, *(bank[k][j] for k in ("qpos", "qvel", "act")))
+        self.prev[mask] = bank["prev"][j]
+        self.cmd = torch.where(mask, self._draw(self.prev), self.cmd)
+        self.streak[mask], self.since[mask], self.wrong[mask] = 0, 0, 0
+        self.state = self.env.knife_state()
+        for k in self.judges:
+            k.reset(mask, self.state)
 
     def potential(self, s: dict) -> torch.Tensor:
         """Progress of every world's commanded trick, about 0 at the start of the command and 10-15 when it is done."""
@@ -102,7 +116,7 @@ class TrickSequences:
             turned.append((q["turns"] >= self.roll_turns) if k in ROLLS else q["dir_ok"])
             done.append(end & turned[-1])
         pick = lambda x: torch.stack(x)[self.cmd, torch.arange(self.N, device=self.dev)]  # noqa: E731
-        ok = pick(done) & ~term
+        ok = torch.where(self.any_way, pick(lax), pick(done)) & ~term
         self.streak = (self.streak + 1) * ok
         self.since += 1
         success = self.streak >= self.switch_after

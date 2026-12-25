@@ -1,7 +1,7 @@
 """Rollouts of the six-trick policy (distill_six.py) through random lists of tricks, exported for blender_render.py.
 
-Every list holds all six tricks, some of the first five more than once, and ends with the chaplin (nothing catches the knife
-out of the spin). Many worlds do each list; one that finishes it is kept, with the fewest steps of blade contact. The jsons
+Every list holds all six tricks, some of the first five more than once, and ends with the chaplin (export_exit.py has
+chaplins in the middle). Many worlds do each list; one that finishes it is kept, with the fewest steps of blade contact. The jsons
 say how many worlds finished and when each command was given (`given_at_step`, for captions).
 
     MUJOCO_GL=egl python -m scripts.balisong.export_six --out_dir runs/six_clips

@@ -17,7 +17,7 @@ from typing import Callable
 
 import torch
 
-from .rewards import WRIST_LIMITS, cut, held, r_open, wrist_excess
+from .rewards import PALM_CENTER, WRIST_LIMITS, cut, held, r_open, wrist_excess
 from .warp_env import ResetConfig
 
 State = dict[str, torch.Tensor]
@@ -211,6 +211,15 @@ def wedged(s: State) -> torch.Tensor:
     h = s["hinge"]
     stage = (h.max(-1).values > 0.5 * math.pi) & (h.min(-1).values < 0.9 * math.pi)
     return s["finger_wedge"] * stage.float()
+
+
+def caught(s: State, close: bool) -> torch.Tensor:
+    """0..1: how far a knife that orbits the index finger has come back into the palm, and closed (or opened) there. Reaches
+    further than held(), which is ~0 for a knife on the fingertip."""
+    d = (s["pos"] - torch.tensor(PALM_CENTER, device=s["pos"].device)).norm(dim=-1)
+    x = (s["hinge"] / math.pi).clamp(0, 1)
+    end = 0.3 * (1 - x.mean(-1)) + 0.7 * (1 - x.max(-1).values) if close else 0.3 * x.mean(-1) + 0.7 * x.min(-1).values
+    return torch.exp(-(d - 0.06).clamp(min=0) / 0.06) * (0.4 + 0.6 * end)
 
 
 class DirectedOpening:
@@ -698,6 +707,22 @@ TASKS: dict[str, TaskSpec] = {
         success=close_success,
         reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
         tracker=lambda: PotentialShaping(r_close_both, weight=10.0),
+    ),
+    # out of the chaplin: from a knife orbiting the index finger (--start_bank, --start_bank_frac 1.0) to a closed or an open
+    # knife in the hand
+    "catch_close": TaskSpec(
+        reward=lambda s: 1.0 * close_success(s).float() + 0.3 * r_close_speed(s),
+        success=close_success,
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        spine_ok=True,
+        tracker=lambda: PotentialShaping(lambda s: caught(s, True), weight=20.0),
+    ),
+    "catch_open": TaskSpec(
+        reward=lambda s: 1.0 * open_success(s).float() + 0.3 * r_open_speed(s),
+        success=open_success,
+        reset=ResetConfig(p_rest_closed=0.0, p_rest_open=1.0, p_air=0.0),
+        spine_ok=True,
+        tracker=lambda: PotentialShaping(lambda s: caught(s, False), weight=20.0),
     ),
     # closing with the knife rolling the other way round the finger axis than the "close" expert does. Train from the
     # reverse opener's open grips (--start_bank datasets/balisong_starts/open_rev_expert_partclosed.pt,

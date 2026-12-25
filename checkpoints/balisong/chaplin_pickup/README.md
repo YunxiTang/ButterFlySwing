@@ -37,5 +37,5 @@ What made it work, compared with that earlier run: training both networks togeth
 episodes on the recorded ways to the V; choosing those starts by their running success rate, so that they move back towards the
 closed knife; and more time, with a small cost for running out of it. These were not tested one by one.
 
-Limits: one spin direction, one seed, simulation only, no catch out of the spin. It is not a `play_policy.py` checkpoint; it is
+Limits: one spin direction, one seed, simulation only. The catch out of the spin is in [`../chaplin_exit`](../chaplin_exit/README.md). It is not a `play_policy.py` checkpoint; it is
 the teacher in `distill_six.py`, and [`../six_tricks`](../six_tricks/README.md) does the same in one network.
