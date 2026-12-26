@@ -23,25 +23,27 @@ One policy is told which trick to do and can chain them in any order that makes 
 
 ![All six tricks in one go](media/tricks/six.gif)
 
-*Reverse open, close, open, rollover, reverse close, chaplin* ([video](media/blender_six/six_02_small.mp4)). In ten random lists of 6 to 10 tricks, each with all six and the chaplin last, 99.3% of 5120 runs finished the list with the knife still spinning on the finger.
+*Reverse open, close, open, rollover, reverse close, chaplin* ([video](media/blender_six/six_02_small.mp4)). In ten random lists of 6 to 10 tricks, each with all six and the chaplin last, 99.4% of 5120 runs finished the list with the knife still spinning on the finger.
 
-**Chaplins in the middle**: *open, close, chaplin, open, rollover, close, chaplin, reverse open, reverse close*, all by the same policy ([video](media/blender_exit/exit_x4_small.mp4)). After a chaplin, the catch and two more tricks work in 97.1-99.2% of 8192 runs, depending on the tricks. Long lists with two chaplins are harder: six lists of 9 to 12 tricks were finished in 94.9-97.5% of 2048 runs each.
+**Chaplins in the middle**: *open, close, chaplin, open, rollover, close, chaplin, reverse open, reverse close*, all by one policy ([video](media/blender_exit/exit_x4_small.mp4) of the previous version). After a chaplin, the catch and two more tricks work in 98.5-99.5% of 8192 runs, depending on the tricks. Long lists with two chaplins are harder: six lists of 9 to 12 tricks were finished in 94.5-98.2% of 1024 runs each.
+
+**Inside, the policy is a mixture of small networks**: one per trick, chosen by the command, and two for the catch, switched on by a small network that recognises it. Some are exact copies of the experts that taught it, the others learned by imitation. It takes one input and one command, like a single network ([details](checkpoints/balisong/six_tricks/README.md)).
 
 | | Trick | Starts from | Success [1] | Expert alone [2] |
 |---|---|---|---|---|
 | ![Open](media/tricks/open.gif) | **Open** (`open`) | closed knife | 99.8% from rest, 100% after a trick | 99.6% |
 | ![Close](media/tricks/close.gif) | **Close** (`close`) | open knife | 99.9-100% | 89.7% |
-| ![Reverse open](media/tricks/open_rev.gif) | **Reverse open** (`open_rev`): the knife rolls the other way | closed knife | 99.2% from rest, 100% after a trick | 99.1% |
+| ![Reverse open](media/tricks/open_rev.gif) | **Reverse open** (`open_rev`): the knife rolls the other way | closed knife | 99.3% from rest, 100% after a trick | 99.1% |
 | ![Reverse close](media/tricks/close_rev.gif) | **Reverse close** (`close_rev`): the knife rolls the other way | open knife | 99.9-100% | 97.3% |
-| ![Rollover](media/tricks/rollover.gif) | **Rollover** (`rollover`): the open knife spins about its long axis in the fingers | open knife | 99.9-100% (two full turns) | 99.6% (one full turn) |
-| ![Chaplin](media/tricks/chaplin.gif) | **Chaplin** (`chaplin`): the hand opens the knife onto the index finger and keeps it orbiting there, about 5 turns per second | closed knife | 98.4% from rest, 99.8% after a trick (still orbiting after 5 s) | 99.4% from rest, 99.7-99.9% after a trick |
-| [video above](media/blender_exit/exit_x4_small.mp4) | **Catch out of the chaplin** (`open` or `open_rev`): back into the palm, open | spinning knife | 99.3-99.5%, in 0.4 s (median) | 99.7-99.8% |
+| ![Rollover](media/tricks/rollover.gif) | **Rollover** (`rollover`): the open knife spins about its long axis in the fingers | open knife | 100% (two full turns) | 99.6% (one full turn) |
+| ![Chaplin](media/tricks/chaplin.gif) | **Chaplin** (`chaplin`): the hand opens the knife onto the index finger and keeps it orbiting there, about 5 turns per second | closed knife | 98.9% from rest, 99.5-99.8% after a trick (still orbiting after 5 s) | 99.4% from rest, 99.7-99.9% after a trick |
+| [video above](media/blender_exit/exit_x4_small.mp4) | **Catch out of the chaplin** (`open` or `open_rev`): back into the palm, open | spinning knife | 99.6-99.8%, in 0.4 s (median) | 99.3-99.4% |
 | ![Flips](media/tricks/flip.gif) | **Flips**: open and close in turn | closed knife at rest | 99.8% (3 x open and close) | 93.9% (2 half-flips) |
-| ![Reverse flips](media/tricks/flip_rev.gif) | **Reverse flips**: reverse open and reverse close in turn | closed knife at rest | 99.0% (3 x open and close) | 90.4% (2 half-flips) |
+| ![Reverse flips](media/tricks/flip_rev.gif) | **Reverse flips**: reverse open and reverse close in turn | closed knife at rest | 99.5% (3 x open and close) | 90.4% (2 half-flips) |
 
-The GIFs in this table show the previous version of the six-trick policy, which could not catch the knife out of the chaplin or wait after a close, in runs without blade contact. The [five-trick policy](checkpoints/balisong/five_tricks/README.md) that it grew out of is as good at the first five, but cannot do the chaplin. Longer videos: [12 s of flips](media/blender_long/studio/flip_long_small.mp4) (zero-shot agent), [6 s of reverse flips](media/blender_rev/flip_rev_small.mp4) (two experts).
+The GIFs in this table show the first version of the six-trick policy, which could not catch the knife out of the chaplin or wait after a close, in runs without blade contact. The [five-trick policy](checkpoints/balisong/five_tricks/README.md) that it grew out of is as good at the first five, but cannot do the chaplin. Longer videos: [12 s of flips](media/blender_long/studio/flip_long_small.mp4) (zero-shot agent), [6 s of reverse flips](media/blender_rev/flip_rev_small.mp4) (two experts).
 
-[1] The trick is finished, turned the right way, and its end state held for 0.1 s, in random sequences of tricks; flips: 2048 runs of six half-flips without a drop; chaplin: 8192 runs per start. Without a new command, the policy keeps the knife: after 5 s it still holds it in 99.4-100% of runs, and in 97.5% after a reverse open. The policy and its full test are in [checkpoints/balisong/six_tricks](checkpoints/balisong/six_tricks/README.md).
+[1] The trick is finished, turned the right way, and its end state held for 0.1 s, in random sequences of tricks; flips: 2048 runs of six half-flips without a drop; chaplin: 8192 runs per start. Without a new command, the policy keeps the knife: after 5 s it still holds it in 99.5-100% of runs. The policy and its full test are in [checkpoints/balisong/six_tricks](checkpoints/balisong/six_tricks/README.md).
 
 [2] One PPO expert per trick (two for the flips and the chaplin; the catch has its own). For the first five and the flips, in 3 s episodes, a longer and so harder test than [1]. A dropped knife never counts as a success. The experts are in [ppo_experts](checkpoints/balisong/ppo_experts/README.md), [chaplin_pickup](checkpoints/balisong/chaplin_pickup/README.md) and [chaplin_exit](checkpoints/balisong/chaplin_exit/README.md).
 
@@ -65,7 +67,8 @@ The catch is a rare good one: most starts of this test are already partly open, 
 2. One policy imitates the first five experts while it drives the simulation itself ([distill_commanded.py](scripts/balisong/distill_commanded.py)).
 3. PPO on random sequences fixes the transitions that the experts do not know either ([ppo_commanded.py](scripts/balisong/ppo_commanded.py)).
 4. The chaplin is added in the same way as in step 2, with the five-trick policy and the chaplin experts as teachers ([distill_six.py](scripts/balisong/distill_six.py)).
-5. A catch expert learns to bring the spinning knife back into the palm, and the five-trick policy practises from the grips that this leaves. Both teach the six-trick policy in its own spins ([chaplin_exit](checkpoints/balisong/chaplin_exit/README.md)). In the same training, a finished trick often stays commanded for up to 4 s, so that the policy learns to wait.
+5. A catch expert learns to bring the spinning knife back into the palm, and the five-trick policy practises from the grips that this leaves. The motion of the hand base is capped during this training, so that an arm could follow it. Both teach the six-trick policy in its own spins ([chaplin_exit](checkpoints/balisong/chaplin_exit/README.md)). In the same training, a finished trick often stays commanded for up to 4 s, so that the policy learns to wait.
+6. The single network is split into one per trick and two for the catch, and trained further. As a single network, it copied the capped catch less well and lost about one knife in 80 there; now it loses about one in 300.
 
 No expert ever did a chaplin by chance, so it was learned backwards, from the spin towards the closed knife:
 
@@ -167,8 +170,14 @@ python -m scripts.balisong.train_pickup --out runs/chaplin_pickup/j1 --take_bonu
 python -m scripts.balisong.train_pickup --out runs/chaplin_pickup/j2 --init runs/chaplin_pickup/j1/latest.pt \
     --take_bonus 0.3 --edge_penalty 1.5 --demo_share 0.2 --minutes 60
 
-# The six-trick policy, from the included five-trick policies, chaplin experts and catch expert
-python -m scripts.balisong.distill_six --run_dir runs/six/d1 --minutes 120
+# The six-trick policy as a single network, from the included five-trick policies, chaplin experts and catch expert
+T=checkpoints/balisong/chaplin_exit
+python -m scripts.balisong.distill_six --run_dir runs/six/d1 --minutes 120 --five $T/five_after_capped_catch.pt \
+    --exit_five $T/five_after_capped_catch.pt --catch $T/catch_open_capped.pt --catch_cap 0.8 --base_weight 4 --catch_weight 5 --exit_back 0.5
+# ... then as a mixture
+python -m scripts.balisong.distill_six --run_dir runs/six/m1 --init runs/six/d1/latest.pt --mixture --minutes 90 --updates 150 --lr 3e-4 \
+    --teacher_share 0.001 --p_again 0.2 --five $T/five_after_capped_catch.pt --exit_five $T/five_after_capped_catch.pt \
+    --catch $T/catch_open_capped.pt --catch_cap 0.8 --base_weight 4 --catch_weight 5 --exit_back 0.5
 ```
 
 Both included results come from runs that continued earlier ones, and we did not train the six-trick policy in one go; the notes with the [chaplin](checkpoints/balisong/chaplin_pickup/README.md) and the [six-trick policy](checkpoints/balisong/six_tricks/README.md) have the details. The stages before that are described with their checkpoints: [chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md).
@@ -191,9 +200,9 @@ Both included results come from runs that continued earlier ones, and we did not
 
 - Simulation only: the policy sees the exact knife state, and the contact parameters are not matched to a real knife.
 - Catching a thrown knife is unreliable.
-- A close right after the catch out of the chaplin sometimes gets stuck (0.1-4.5% of runs, depending on where in the turn the catch is commanded).
-- The hand base often moves faster than what we assumed an arm could follow: in 39% of steps with the six-trick policy, and in about 90% during the catch out of the chaplin.
-- Blade contact is penalised but still happens, above all in that catch (21-23% of its steps, against 0.2% in the other tricks except the chaplin).
+- A close right after the catch out of the chaplin sometimes gets stuck, in about 1% of runs.
+- The hand base often moves faster than what we assumed an arm could follow: in 37% of steps in the first five tricks, and in most steps of the chaplin (89% for its expert). The catch out of the chaplin was trained to stay within these limits and exceeds them in 3% of steps.
+- Blade contact is penalised but still happens, above all in that catch: the edge or tip touches the hand in 4-5% of catches. In the first five tricks, the blade does in 0.1% of steps.
 - Results come from one training seed per configuration.
 
 ## Credits

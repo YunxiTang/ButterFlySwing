@@ -60,6 +60,19 @@ class Expert:
         return self.task.success(s)
 
 
+class CappedExpert(Expert):
+    """An expert trained with env.arm_share and env.arm_lead, for simulators without that cap: its actions are changed here to
+    those that the cap let through."""
+
+    def __init__(self, path: str, env, share: float, lead: float):
+        super().__init__(path, env.device)
+        self.env, self.share, self.lead = env, share, lead
+
+    def act(self, obs, deterministic: bool):
+        a = super().act(obs, deterministic).clamp(-1, 1)
+        return self.env.ctrl_to_action(self.env.cap_base(self.env.action_to_ctrl(a), self.share, self.lead))
+
+
 @torch.no_grad()
 def main(a: Args) -> dict:
     torch.manual_seed(a.seed)

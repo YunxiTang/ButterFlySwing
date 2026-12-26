@@ -129,6 +129,9 @@ class BalisongEnvConfig:
     # > 0: the hand's base cannot be moved faster than this share of what a robot arm can do (ARM_LIMITS). The base part of
     # an action is then the place to go to, and the simulator plans the motion there
     arm_share: float = 0.0
+    # > 0: the plan has no memory but starts anew at every step from what the policy observes (cap_base), so that a policy
+    # without the cap can copy the motion. The planned speed is at most `arm_lead` seconds of acceleration ahead of the actual one
+    arm_lead: float = 0.0
     # knife counts as dropped when it is this far below the palm or this far away from it
     drop_below: float = 0.06
     drop_distance: float = 0.25
@@ -323,6 +326,18 @@ class BalisongWarpEnv:
 
     def ctrl_to_action(self, ctrl: torch.Tensor) -> torch.Tensor:
         return (2 * (ctrl - self.act_lo) / (self.act_hi - self.act_lo) - 1).clamp(-1, 1)
+
+    def cap_base(self, ctrl: torch.Tensor, share: float, lead: float) -> torch.Tensor:
+        """Actuator targets that move the hand's base towards those of `ctrl` within `share` of the arm's limits, planned from the
+        base's position and speed and the last targets."""
+        x, v = self.qpos[:, :6], self.qvel[:, :6]
+        ahead = (self.ctrl[:, :6] - x) / (self.base_lag - self.cfg.control_dt) - v
+        for i, j in ((1, slice(0, 3)), (3, slice(3, 6))):
+            far = ahead[:, j].norm(dim=-1, keepdim=True).clamp(min=1e-9)
+            ahead[:, j] *= (ARM_LIMITS[i] * share * lead / far).clamp(max=1)
+        x, v = limit_base(x, v + ahead, ctrl[:, :6], share, self.cfg.control_dt)
+        base = torch.minimum(torch.maximum(x + self.base_lag * v, self.act_lo[:6]), self.act_hi[:6])
+        return torch.cat([base, ctrl[:, 6:]], -1)
 
     def _forward_position(self) -> None:
         """Kinematics + collision for all worlds (cheap: replays a captured CUDA graph)."""
@@ -600,8 +615,10 @@ class BalisongWarpEnv:
     def step(self, action: torch.Tensor):
         """Returns obs, terminated, truncated, info. Done worlds are reset; info holds their final obs/physics."""
         action = action.clamp(-1, 1)
+        if self.cfg.arm_share > 0 and self.cfg.arm_lead > 0:
+            action = self.ctrl_to_action(self.cap_base(self.action_to_ctrl(action), self.cfg.arm_share, self.cfg.arm_lead))
         self.ctrl[:] = self.action_to_ctrl(action)
-        if self.cfg.arm_share > 0:
+        if self.cfg.arm_share > 0 and self.cfg.arm_lead == 0:
             self.base_x, self.base_v = limit_base(self.base_x, self.base_v, self.ctrl[:, :6], self.cfg.arm_share, self.cfg.control_dt)
             self.ctrl[:, :6] = torch.minimum(torch.maximum(self.base_x + self.base_lag * self.base_v, self.act_lo[:6]), self.act_hi[:6])
         self.prev_action[:] = action

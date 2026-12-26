@@ -42,6 +42,10 @@ class PPOConfig:
     init_log_std: float = -0.7
     min_std: float = 0.0  # floor on the exploration noise (keeps exploring tasks whose key skill is rare)
     hidden: tuple[int, ...] = (512, 256, 128)
+    # six-trick policy only (distill_six.py): one actor of the sizes above per trick, one of `hidden_catch` for the catch out of
+    # the chaplin and one of `hidden_base` for the hand's base during it; empty: a single actor
+    hidden_catch: tuple[int, ...] = ()
+    hidden_base: tuple[int, ...] = (1024, 512, 256)
     # the three below are for tasks with large, rare rewards: there the critic's gradient swamped the actor's in the
     # shared clipping and the noisy KL estimate drove the learning rate to its floor (first thumb_rollover run)
     reward_scale: float = 1.0
@@ -73,6 +77,12 @@ class Args:
     residual: float = 0.25
     ref_noise: float = 0.05  # largest noise on the finger targets (actions in [-1, 1]); each episode draws its own level
     wrist_penalty: float | None = None  # replaces the task's (TaskSpec.wrist_penalty)
+    cut_penalty: float | None = None  # replaces the task's (TaskSpec.cut_penalty)
+    penalty_ramp: float = 0.0  # both grow to these sizes (the wrist's from 0, the blade's from the task's) over this share of the run
+    # with env.arm_share > 0: the cap on the hand's base starts at this share of the arm's limits and tightens to env.arm_share
+    # (by equal factors) over `arm_ramp` of the run
+    arm_share_from: float | None = None
+    arm_ramp: float = 0.4
     env: BalisongEnvConfig = dataclasses.field(default_factory=BalisongEnvConfig)
     ppo: PPOConfig = dataclasses.field(default_factory=PPOConfig)
 
@@ -106,16 +116,66 @@ def mlp(inp: int, out: int, hidden: tuple[int, ...]) -> nn.Sequential:
     return nn.Sequential(*layers)
 
 
+class Mixture(nn.Module):
+    """An actor for the six-trick policy: one network per commanded trick, and two for the catch out of the chaplin.
+
+    The command picks the network. The catch has the same command as an ordinary opening, so a small net (`when`), taught
+    with labels, says whether it is one. `catch` moves the fingers then; `base` moves the hand's base, and also sees what
+    `catch` would do with it. Works on normalized observations; `threshold` is what a command of 0.5 is there.
+    """
+
+    N_BASE = 6
+
+    def __init__(self, obs_dim: int, act_dim: int, cfg: PPOConfig, commands: tuple[int, ...]):
+        super().__init__()
+        self.commands = commands  # where the observation holds the commands, one input per trick
+        self.tricks = nn.ModuleList(mlp(obs_dim, act_dim, cfg.hidden) for _ in commands)
+        self.catch = mlp(obs_dim, act_dim, cfg.hidden_catch)
+        self.base = mlp(obs_dim + self.N_BASE, self.N_BASE, cfg.hidden_base)
+        self.when = mlp(obs_dim, 1, (256, 128))
+        self.register_buffer("threshold", torch.full((len(commands),), 0.5))
+        # tricks whose network is a copy of an expert and is not trained: such outputs go far outside the range of actions
+        self.register_buffer("exact", torch.zeros(len(commands), dtype=torch.bool))
+        # `catch` was trained with an observation normalizer of its own: from ours to that one
+        self.register_buffer("catch_scale", torch.ones(obs_dim))
+        self.register_buffer("catch_shift", torch.zeros(obs_dim))
+        nn.init.constant_(self.when[-1].bias, -4.0)
+        self.linear = tuple(i for i, m in enumerate(self.tricks[0]) if isinstance(m, nn.Linear))
+
+    def with_logit(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Actions, and the logit of being in a catch."""
+        h = x.expand(len(self.commands), *x.shape)
+        for i in self.linear:  # all networks at once
+            w, b = torch.stack([m[i].weight for m in self.tricks]), torch.stack([m[i].bias for m in self.tricks])
+            h = torch.baddbmm(b[:, None], h, w.transpose(1, 2))
+            if i != self.linear[-1]:
+                h = nn.functional.elu(h)
+        on = (x[:, list(self.commands)] > self.threshold).to(x.dtype)
+        c = self.catch((x * self.catch_scale + self.catch_shift).clamp(-5, 5)).clamp(-1, 1)
+        c = torch.cat([self.base(torch.cat([x, c[:, : self.N_BASE]], -1)), c[:, self.N_BASE :]], -1)
+        logit = self.when(x)[:, 0]
+        p = logit.sigmoid()[:, None]
+        h = torch.where(self.exact[:, None, None], h.clamp(-1, 1), h)
+        return (1 - p) * torch.einsum("bk,kbd->bd", on, h) + p * c, logit
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.with_logit(x)[0]
+
+
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, cfg: PPOConfig):
         super().__init__()
         self.obs_norm = RunningNorm(obs_dim)
-        self.actor = mlp(obs_dim, act_dim, cfg.hidden)
+        if cfg.hidden_catch:  # the layout of distill_six.py: the commands of five tricks, their memory (7), the chaplin's
+            self.actor = Mixture(obs_dim, act_dim, cfg, (*range(OBS_DIM, OBS_DIM + 5), OBS_DIM + 12))
+        else:
+            self.actor = mlp(obs_dim, act_dim, cfg.hidden)
         self.critic = mlp(obs_dim, 1, cfg.hidden)
         self.log_std = nn.Parameter(torch.full((act_dim,), cfg.init_log_std))
         self.min_log_std = math.log(cfg.min_std) if cfg.min_std > 0 else -20.0
-        nn.init.uniform_(self.actor[-1].weight, -1e-3, 1e-3)
-        nn.init.zeros_(self.actor[-1].bias)
+        for net in [*self.actor.tricks, self.actor.catch, self.actor.base] if cfg.hidden_catch else [self.actor]:
+            nn.init.uniform_(net[-1].weight, -1e-3, 1e-3)
+            nn.init.zeros_(net[-1].bias)
 
     def dist(self, obs_n: torch.Tensor) -> torch.distributions.Normal:
         std = self.log_std.clamp(min=self.min_log_std).exp()
@@ -175,8 +235,11 @@ def load_start_bank(env: BalisongWarpEnv, path: str, frac: float, seed: int) -> 
 def main(args: Args) -> None:
     torch.manual_seed(args.seed)
     task = TASKS[args.task]
+    cut0 = task.cut_penalty
     if args.wrist_penalty is not None:
         task = dataclasses.replace(task, wrist_penalty=args.wrist_penalty)
+    if args.cut_penalty is not None:
+        task = dataclasses.replace(task, cut_penalty=args.cut_penalty)
     env_cfg = dataclasses.replace(args.env, reset=task.reset, seed=args.seed)
     env = CopyEnv(env_cfg, args.reference, args.residual, args.ref_noise) if args.reference else BalisongWarpEnv(env_cfg)
     env.reward_fn = rf = make_reward_fn(task)
@@ -222,6 +285,12 @@ def main(args: Args) -> None:
     log_w = None
 
     for it in range(iters):
+        if args.penalty_ramp > 0:
+            x = min(1.0, it / (args.penalty_ramp * iters))
+            rf.task = dataclasses.replace(task, wrist_penalty=x * task.wrist_penalty, cut_penalty=cut0 + x * (task.cut_penalty - cut0))
+        if args.arm_share_from is not None:
+            x = min(1.0, it / (args.arm_ramp * iters))
+            env.cfg.arm_share = args.arm_share_from * (args.env.arm_share / args.arm_share_from) ** x
         # ---------------------------------------------------------------- rollout
         with torch.no_grad():
             for t in range(T):
@@ -331,6 +400,7 @@ def main(args: Args) -> None:
                 "half_flips_per_episode": mean(stats["half_flips"]),
                 "earned_frac": mean(stats["earned"]),  # finished a trick without a head start (thumb_rollover)
                 "wrist_over_frac": mean(stats["wrist_over"]),
+                "arm_share": env.cfg.arm_share,
                 "episodes": len(stats["return"]),
                 "kl": mean(kls),
                 "policy_loss": mean(pls),
@@ -348,7 +418,7 @@ def main(args: Args) -> None:
                 wandb.log(row, step=steps)
             stats = {k: [] for k in stats}
         if (it + 1) % args.save_every_iters == 0 or it == iters - 1:
-            torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(P), "task": args.task, "env_steps": steps, "obs_dim": obs_dim, "reference": args.reference, "residual": args.residual}, out / "checkpoint_latest.pt")
+            torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(P), "task": args.task, "env_steps": steps, "obs_dim": obs_dim, "arm_share": env.cfg.arm_share, "reference": args.reference, "residual": args.residual}, out / "checkpoint_latest.pt")
     log_f.close()
 
 

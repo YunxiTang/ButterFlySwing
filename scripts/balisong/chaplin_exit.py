@@ -18,7 +18,7 @@ import torch
 import tyro
 
 from metamotivo.envs.balisong.tasks import close_success, open_success
-from scripts.balisong.chain_experts import Expert
+from scripts.balisong.chain_experts import CappedExpert, Expert
 from scripts.balisong.distill_commanded import commanded_obs
 from scripts.balisong.distill_six import ChaplinWorlds, load_policy
 from scripts.balisong.trick_sequences import TRICKS, TrickSequences
@@ -35,6 +35,8 @@ class Args:
     pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup.pt"
     catch_open: str | None = "checkpoints/balisong/chaplin_exit/catch_open.pt"
     catch_close: str | None = None
+    catch_cap: float = 0.0  # share of the arm's limits that the catch expert was trained to stay within; 0: no cap
+    catch_lead: float = 0.03  # env.arm_lead of that training
     spins: str = "runs/chaplin_exit/spins.pt"  # starts for the other two modes; test with other ones (--seed) than those trained on
     out: str = "runs/chaplin_exit/test.json"
     num_envs: int = 2048
@@ -73,7 +75,8 @@ def record_caught(a: Args) -> None:
     for end, good in (("open", open_success), ("close", close_success)):
         if getattr(a, f"catch_{end}") is None:
             continue
-        ex, n = Expert(getattr(a, f"catch_{end}"), dev), 0
+        path, n = getattr(a, f"catch_{end}"), 0
+        ex = CappedExpert(path, seq.env, a.catch_cap, a.catch_lead) if a.catch_cap else Expert(path, dev)
         for _ in range(5):
             seq.restart(everyone)
             ex.reset(None, seq.state)
@@ -100,13 +103,14 @@ def test(a: Args) -> dict:
     for end, good in (("open", open_success), ("close", close_success)):
         if getattr(a, f"catch_{end}") is None:
             continue
-        ex = Expert(getattr(a, f"catch_{end}"), dev)
+        path = getattr(a, f"catch_{end}")
+        ex = CappedExpert(path, seq.env, a.catch_cap, a.catch_lead) if a.catch_cap else Expert(path, dev)
         for nxt in FOLLOW[end]:
             seq.restart(everyone)
             ex.reset(None, seq.state)
             plan = torch.tensor([TRICKS.index(k) for k in (*nxt, nxt[-1])], device=dev)
             stage, dead, at = torch.zeros(N, dtype=torch.long, device=dev), ~everyone, torch.zeros(4, N, device=dev)
-            streak, steps, cut, over = (torch.zeros(N, device=dev) for _ in range(4))
+            streak, steps, cut, edge, over = (torch.zeros(N, device=dev) for _ in range(5))
             for t in range(1000):
                 c = stage == 0
                 act = torch.where(c[:, None], ex.act(seq.obs, True).clamp(-1, 1), five.act(commanded_obs(seq), True))
@@ -114,6 +118,7 @@ def test(a: Args) -> dict:
                 o = seq.step(act)
                 on = c & ~dead
                 steps, cut, over = steps + on, cut + (o["cut"] & on), over + ((o["wrist"] > 1).any(-1) & on)
+                edge += (o["state"]["edge_contact"] > 0) & on
                 dead |= o["dropped"] & (stage < 3)
                 streak = (streak + 1) * (good(o["state"]) & c & ~dead)
                 won = torch.where(c, streak >= 10, o["success"] & (stage < 3)) & ~dead
@@ -129,7 +134,7 @@ def test(a: Args) -> dict:
             share, m = (lambda x: round(100 * x.float().mean().item(), 1)), stage >= 1  # noqa: E731
             r[f"spin -> catch_{end} -> {' -> '.join(nxt)}"] = {
                 "caught": share(m), "then_1": share(stage >= 2), "then_2": share(stage >= 3), "dropped": share(dead),
-                "catch_median_s": round(at[0][m].median().item() / 100, 2), "edge_steps_catch": round(100 * (cut.sum() / steps.sum()).item(), 1),
+                "catch_median_s": round(at[0][m].median().item() / 100, 2), "catches_with_edge_contact": share(edge > 0), "blade_steps_catch": round(100 * (cut.sum() / steps.sum()).item(), 1),
                 "wrist_over_steps_catch": round(100 * (over.sum() / steps.sum()).item(), 1)}
             print(list(r)[-1], list(r.values())[-1], flush=True)
     return r
