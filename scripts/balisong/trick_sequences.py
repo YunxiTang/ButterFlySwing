@@ -88,6 +88,41 @@ class TrickSequences:
         for k in self.judges:
             k.reset(mask, self.state)
 
+    def practise_alone(self, bank: dict[str, torch.Tensor], single: bool) -> None:
+        """Prepare start_alone(): tricks from recorded grips (handover_test.py) instead of in sequences. single: every trick from its
+        standard start only, the closed knife at rest or the grip after one opening from there; else also after every other trick."""
+        self.pairs = self.allowed.clone()
+        keep = torch.ones_like(bank["prev"], dtype=torch.bool)
+        if single:
+            self.pairs[[k for k in range(REST) if k != OPENS[0]]] = 0
+            keep = (bank["prev"] == OPENS[0]) & (bank["before"] == REST)
+        order = torch.argsort(bank["prev"][keep])
+        self.grips = {k: v[keep][order] for k, v in bank.items()}
+        self.grip_n = torch.bincount(self.grips["prev"], minlength=REST + 1)
+        self.grip_at = self.grip_n.cumsum(0) - self.grip_n
+        self.pair_weights = self.pairs.clone()
+
+    def start_alone(self, mask: torch.Tensor) -> None:
+        """Put these worlds at the start of a random trick, drawn with self.pair_weights: in a grip that the trick before it left."""
+        n = int(mask.sum())
+        if n == 0:
+            return
+        key = torch.multinomial(self.pair_weights.flatten(), n, replacement=True, generator=self.gen)
+        prev, self.cmd[mask] = key // REST, key % REST
+        self.prev[mask] = prev
+        self.obs = self.env.reset(mask)
+        held = prev != REST
+        if held.any():
+            p = prev[held]
+            j = self.grip_at[p] + (torch.rand(len(p), device=self.dev, generator=self.gen) * self.grip_n[p]).long()
+            w = torch.zeros_like(mask)
+            w[mask.nonzero().squeeze(-1)[held]] = True
+            self.obs = self.env.reset_to(w, *(self.grips[k][j] for k in ("qpos", "qvel", "act")))
+        self.streak[mask], self.since[mask], self.wrong[mask] = 0, 0, 0
+        self.state = self.env.knife_state()
+        for k in self.judges:
+            k.reset(mask, self.state)
+
     def potential(self, s: dict) -> torch.Tensor:
         """Progress of every world's commanded trick, about 0 at the start of the command and 10-15 when it is done."""
         p = []

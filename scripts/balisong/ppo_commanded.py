@@ -20,6 +20,7 @@ import json
 import math
 import time
 from pathlib import Path
+from typing import Literal
 
 import torch
 import tyro
@@ -62,6 +63,10 @@ class Args:
     # so without this it stops practising the start from rest
     caught: str | None = None  # grips after a catch out of the chaplin (chaplin_exit.py): starts of some of these worlds
     caught_share: float = 0.6
+    # for the comparison in handover_test.py. sequences: as above. The others start every trick in a recorded grip (`grips`) and end the
+    # episode with it. previous: grips left by every trick that it can follow; single: only the trick's standard start
+    practice: Literal["sequences", "previous", "single"] = "sequences"
+    grips: str = "runs/handover/grips_train.pt"
     teacher_coef: float = 1.0  # squared distance to the expert's action, falls to 0 over `teacher_decay` of the run
     teacher_decay: float = 0.5
     good_pair: float = 0.85  # pairs on which the experts succeed at least this often are kept near them
@@ -102,10 +107,21 @@ def main(a: Args) -> None:
     for (p, k), v in EXPERT_SUCCESS.items():
         good[p, k], rate[p, k] = v >= a.good_pair, v
 
+    alone = a.practice != "sequences"
+    if alone:
+        seq.practise_alone({k: v.to(dev) for k, v in torch.load(a.grips).items()}, a.practice == "single")
+
     def set_weights() -> None:  # failing pairs up to ~5 times as often as solved ones
         seq.weights = seq.allowed * (0.2 + 1 - rate)
+        if alone:
+            seq.pair_weights = seq.pairs * (0.2 + 1 - rate)
 
     set_weights()
+    if alone:
+        everyone = torch.ones(N, dtype=torch.bool, device=dev)
+        seq.start_alone(everyone)
+        for x in teach.ex:
+            x.reset(None, seq.state)
     caught = {k: v.to(dev) for k, v in torch.load(a.caught).items()} if a.caught else None
     buf = {k: torch.zeros((T, N, *d), device=dev) for k, d in dict(x=(COMMANDED_DIM + 1,), a=(N_HAND,), y=(N_HAND,), keep=(), logp=(),
                                                                  r=(), done=(), v=()).items()}
@@ -125,6 +141,8 @@ def main(a: Args) -> None:
                 buf["x"][t], buf["a"][t], buf["logp"][t], buf["v"][t] = x, act, d.log_prob(act).sum(-1), critic(x).squeeze(-1)
                 buf["y"][t], buf["keep"][t] = teach.act(seq.obs), good[seq.prev, seq.cmd].float()
                 o = seq.step(act)
+                if alone:
+                    seq.start_alone(o["new"])
                 teach.observe(o)
                 score.add(o)
                 fail = o["late"].float()
@@ -132,7 +150,7 @@ def main(a: Args) -> None:
                      - a.step_cost - a.cut_penalty * o["cut"] - wrist_w * torch.relu(o["wrist"] - 1).clamp(max=10).sum(-1)
                      - a.action_rate_penalty * (act.clamp(-1, 1) - prev_a).pow(2).mean(-1) * ~fresh)
                 buf["r"][t] = torch.nan_to_num(r) * a.reward_scale
-                over = o["dropped"] | o["late"]
+                over = o["new"] if alone else o["dropped"] | o["late"]
                 buf["done"][t] = over.float()
                 pot = torch.where(o["new"], seq.potential(seq.state), o["potential"])
                 prev_a, fresh = act.clamp(-1, 1), over
@@ -216,6 +234,8 @@ def main(a: Args) -> None:
                 print(f"== the policy alone after {steps / 1e6:.0f}M steps")
                 show(r)
                 set_weights()
+                if alone:
+                    seq.start_alone(everyone)
                 seq.state = seq.env.knife_state()
                 for x in (*teach.ex, *seq.judges):
                     x.reset(None, seq.state)
