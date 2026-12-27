@@ -8,6 +8,12 @@ the starts move back towards the closed knife as the policy gets better. With --
 its own made-up grips, learns at the same time to deal with what it is handed. The pickup policy moves all 28 joints
 directly, like the other tricks' policies.
 
+With --arm_share the hand's base cannot move faster during the spin than this share of what a robot arm can do (ARM_LIMITS). The
+cap starts loose, at --arm_share_from, and gets tighter each time enough of the spins that began with a closed knife still last:
+
+    ... -m scripts.balisong.train_pickup --init checkpoints/balisong/chaplin_pickup/chaplin_pickup.pt --demo_share 0.2 \
+        --take_bonus 0.3 --edge_penalty 1.5 --arm_share 0.8 --spin_steps 300 --wrist_penalty 0.05 --out runs/chaplin_gentle/g1
+
     systemd-run --user --unit pickup -p MemoryMax=24G ... -m scripts.balisong.train_pickup --out runs/chaplin_pickup/j1
 """
 
@@ -22,6 +28,7 @@ import torch
 import torch.nn as nn
 import tyro
 
+from metamotivo.envs.balisong.rewards import wrist_excess
 from metamotivo.envs.balisong.tasks import DirectedOpening
 from metamotivo.envs.balisong.warp_env import N_HAND, OBS_DIM, quat_to_mat
 from scripts.balisong.train_chaplin import FREE, MIN_SPIN, ChaplinEnv
@@ -55,6 +62,13 @@ class Args:
     edge_penalty: float = 0.2  # per step
     drop_penalty: float = 2.0
     late_penalty: float = 1.0  # otherwise keeping still is the safe choice
+    arm_share: float = 0.0  # > 0: cap on the hand's base in the chaplin expert's part, see above
+    arm_share_from: float = 3.0
+    arm_lead: float = 0.03  # s, see BalisongEnvConfig.arm_lead and BalisongWarpEnv.trim_base
+    arm_factor: float = 0.93  # the cap is multiplied by this ...
+    arm_keep: float = 85.0  # ... when this many percent of the training episodes from closed grips end well
+    arm_every: int = 15  # updates between two such checks
+    wrist_penalty: float = 0.0  # per step of the spin, * how far the base really moves beyond the arm's limits
     critic_iters: int = 15
     eval_every: float = 4.0  # minutes
     device: str = "cuda:0"
@@ -73,7 +87,9 @@ class PickupEnv(ChaplinEnv):
                                      hinge_start=FREE, grips=cfg["grips"], sharpa_root=a.sharpa_root))
         ck = torch.load(a.chaplin, map_location=self.dev, weights_only=False)
         self.expert = ActorCritic(ck["obs_dim"], len(self.names), PPOConfig(**ck["ppo"])).to(self.dev)
-        own = torch.load(a.init, map_location=self.dev, weights_only=False).get("expert")
+        init = torch.load(a.init, map_location=self.dev, weights_only=False)
+        own = init.get("expert")
+        self.arm_share, self.arm_lead = init.get("arm_share", 0.0), init.get("arm_lead", a.arm_lead)  # the cap this expert knows
         self.expert.load_state_dict(own or ck["model"])
         self.expert_src, self.expert_known = ck, own is not None
         s = torch.load(a.starts, map_location=self.dev)
@@ -188,7 +204,8 @@ class PickupEnv(ChaplinEnv):
     def expert_ctrl(self, x: torch.Tensor) -> torch.Tensor:
         c = self.controller()
         c[:, self.ids] += self.scale * x
-        return torch.maximum(torch.minimum(torch.nan_to_num(c), self.env.act_hi), self.env.act_lo)
+        c = torch.maximum(torch.minimum(torch.nan_to_num(c), self.env.act_hi), self.env.act_lo)
+        return self.env.trim_base(c, self.arm_share, self.arm_lead) if self.arm_share else c
 
     def step(self, action: torch.Tensor, x: torch.Tensor | None = None):
         """action: 28 joint targets in [-1, 1], used in the worlds the policy drives; x: the chaplin expert's action, for the
@@ -201,7 +218,7 @@ class PickupEnv(ChaplinEnv):
             x = (self.expert.act(self.obs(), True) if x is None else x).clamp(-1, 1)
             c = torch.where(m[:, None], self.expert_ctrl(x), c)
         c = torch.maximum(torch.minimum(c, env.act_hi), env.act_lo)
-        last = env.prev_action.clone()
+        last, v0 = env.prev_action.clone(), env.qvel[:, :6].clone()
         env.ctrl[:] = c
         env.prev_action[:] = env.ctrl_to_action(c)
         torch.cuda.synchronize(self.dev)
@@ -236,32 +253,42 @@ class PickupEnv(ChaplinEnv):
         self.edge_seen |= edge
         r = torch.where(m, p.turn_reward * gain + p.end_bonus * good - p.drop_penalty * lost,
                         p.shaping * (pot - self.pot) + p.take_bonus * take - p.drop_penalty * dropped - p.late_penalty * late - 0.02 * (env.prev_action - last).pow(2).mean(-1))
-        r = r - p.edge_penalty * edge
+        v = env.qvel[:, :6].clone()
+        excess = wrist_excess({"wrist_vel": v, "wrist_acc": (v - v0) / self.dt})
+        r = r - p.edge_penalty * edge - p.wrist_penalty * excess * m
         self.pot = pot
         self.take_over(take & ~late)
         done = broken | lost | won | dropped | late
         return torch.nan_to_num(r).clamp(-25, 25), done, {"policy": ~m, "good": good, "take": take, "won": good, "clean": good & ~self.edge_seen, "lost": lost,
-                                                          "dropped": dropped, "late": late, "in_v": in_v, "demo": self.is_demo.clone()}
+                                                          "dropped": dropped, "late": late, "in_v": in_v, "demo": self.is_demo.clone(), "over": excess > 0}
 
 
 @torch.no_grad()
-def evaluate(e: PickupEnv, ac: ActorCritic, take_prob: float = 0.3) -> dict:
-    """One episode per world without noise, from closed grips only."""
-    keep = e.demo_share, e.take_prob
+def evaluate(e: PickupEnv, ac: ActorCritic, take_prob: float = 0.3, spin: int | None = None) -> dict:
+    """One episode per world without noise, from closed grips only; `spin`: another time (steps) to watch the spin for.
+    over_*: percent of the steps in which the hand's base moves beyond the arm's limits (steady: from 0.3 s into the spin)."""
+    keep, spin_steps = (e.demo_share, e.take_prob), e.p.spin_steps
+    e.p.spin_steps = spin or spin_steps
     e.demo_share, e.take_prob = 0.0, take_prob
     everyone = torch.ones(e.N, dtype=torch.bool, device=e.dev)
     e.restart(everyone)
     alive, out = everyone.clone(), {k: torch.zeros(e.N, dtype=torch.bool, device=e.dev) for k in ("take", "won", "clean", "dropped", "in_v")}
+    n, over, speed = torch.zeros(3, device=e.dev), torch.zeros(3, device=e.dev), torch.zeros((), device=e.dev)
     for _ in range(e.p.pickup_steps + e.p.spin_steps + 2):
+        part = torch.stack([~e.mode, e.mode, e.mode & (e.age > 30)]) & alive
         _, done, info = e.step(ac.act(e.policy_obs(), True))
+        n, over = n + part.sum(-1), over + (part & info["over"]).sum(-1)
+        speed += (e.slow * (part[2] & e.mode)).sum() / (2 * math.pi)
         for k, v in out.items():
             v |= info[k] & alive
         alive &= ~done
         if not alive.any():
             break
-    e.demo_share, e.take_prob = keep
+    (e.demo_share, e.take_prob), e.p.spin_steps = keep, spin_steps
     e.restart(everyone)
-    return {k: round(100 * v.float().mean().item(), 2) for k, v in out.items()}
+    r = {k: round(100 * v.float().mean().item(), 2) for k, v in out.items()}
+    r |= {f"over_{k}": round(v, 1) for k, v in zip(("way_in", "spin", "steady"), (100 * over / n.clamp(min=1)).tolist())}
+    return r | {"turns_per_s": round((speed / n[2].clamp(min=1)).item(), 2), "arm_share": round(e.arm_share, 3)}
 
 
 def main(a: Args) -> None:
@@ -341,9 +368,13 @@ def main(a: Args) -> None:
         log.flush()
 
     def save(name: str, **kw) -> None:
-        torch.save({"model": ac.state_dict(), "expert": ex.state_dict(), "expert_ppo": dataclasses.asdict(XP), "ppo": dataclasses.asdict(P), "obs_dim": D, "task": "chaplin_pickup", **kw}, out / name)
+        torch.save({"model": ac.state_dict(), "expert": ex.state_dict(), "expert_ppo": dataclasses.asdict(XP), "ppo": dataclasses.asdict(P), "obs_dim": D, "task": "chaplin_pickup", "arm_share": e.arm_share, "arm_lead": e.arm_lead, **kw}, out / name)
 
     report("START", evaluate(e, ac))
+    if a.arm_share:
+        e.arm_share, e.arm_lead = a.arm_share_from, a.arm_lead
+        report("START with the first cap", evaluate(e, ac))
+    ends = torch.zeros(2, device=dev)  # training episodes from closed grips since the last look at the cap: ended, ended well
     buf = {k: torch.zeros((T, N, *s), device=dev) for k, s in (("obs", (D,)), ("act", (N_HAND,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ()), ("own", ()))}
     xbuf = {k: torch.zeros((T, N, *s), device=dev) for k, s in (("obs", (X,)), ("act", (K,)), ("logp", ()), ("val", ()), ("own", ()))}
     t0 = last_eval = time.time()
@@ -370,6 +401,8 @@ def main(a: Args) -> None:
                 for i in (0, 1):
                     w = info["demo"] == bool(i)
                     count[i] += torch.stack([(x & w).sum() for x in (done, info["take"], info["won"], info["clean"], info["lost"], info["dropped"], info["late"])])
+                w = done & ~info["demo"]
+                ends += torch.stack([w.sum(), (w & info["good"]).sum()])
                 e.learn_cells(done, info["good"])
                 e.restart(done)
             last = ac.value(ac.obs_norm(e.policy_obs()))
@@ -399,12 +432,18 @@ def main(a: Args) -> None:
             if len(use) > 8000:
                 xlr, xkls, _ = update(ex, xactor, opt_xa, opt_xc, xlr, b, ret, adv, use, it < a.critic_iters)
         it += 1
+        if a.arm_share and it > a.critic_iters and it % a.arm_every == 0:
+            if ends[1] >= a.arm_keep / 100 * ends[0] and e.arm_share > a.arm_share and ends[0] > 1000:
+                save("last_kept.pt")  # with the tightest cap that it is known to cope with
+                e.arm_share = max(a.arm_share, e.arm_share * a.arm_factor)
+                best = -1.0  # what counts is the result with the tightest cap
+            ends.zero_()
         if it % 20 == 0:
             n = count[:, :1].clamp(min=1)
             pc = (100 * count[:, 1:] / n).tolist()
             keys = ("taken", "spins", "clean", "lost", "dropped", "late")
             report("train", {"min": round(el / 60, 1), "Msteps": round(it * N * T / 1e6), **{f"{w}_{k}": round(v, 2) for w, row in zip(("closed", "demo"), pc) for k, v in zip(keys, row)},
-                             "std": round(ac.log_std.exp().mean().item(), 3), "kl": round(float(np.mean(kls or [0])), 4), "lr": lr, "value_loss": round(vl, 3), "expert_std": round(ex.log_std.exp().mean().item(), 3), "expert_kl": round(float(np.mean(xkls or [0])), 4), "policy_share": round(buf["own"].mean().item(), 2), **e.progress()})
+                             "std": round(ac.log_std.exp().mean().item(), 3), "kl": round(float(np.mean(kls or [0])), 4), "lr": lr, "value_loss": round(vl, 3), "expert_std": round(ex.log_std.exp().mean().item(), 3), "expert_kl": round(float(np.mean(xkls or [0])), 4), "policy_share": round(buf["own"].mean().item(), 2), "arm_share": round(e.arm_share, 3), **e.progress()})
             count.zero_()
         if time.time() - last_eval > 60 * a.eval_every:
             r = evaluate(e, ac)

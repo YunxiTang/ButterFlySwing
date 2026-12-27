@@ -339,6 +339,21 @@ class BalisongWarpEnv:
         base = torch.minimum(torch.maximum(x + self.base_lag * v, self.act_lo[:6]), self.act_hi[:6])
         return torch.cat([base, ctrl[:, 6:]], -1)
 
+    def trim_base(self, ctrl: torch.Tensor, share: float, lead: float) -> torch.Tensor:
+        """Like cap_base, but targets whose motion stays within `share` of the arm's limits are left as they are. cap_base takes
+        them for places to get to, which changes what they do: a policy trained without a cap cannot start from there."""
+        x, v, lag = self.qpos[:, :6], self.qvel[:, :6], self.base_lag + self.cfg.control_dt
+        ahead = (self.ctrl[:, :6] - x) / (self.base_lag - self.cfg.control_dt) - v
+        want, new = (ctrl[:, :6] - x) / lag, []
+        for i, j in ((0, slice(0, 3)), (2, slice(3, 6))):
+            vm, am = ARM_LIMITS[i] * share, ARM_LIMITS[i + 1] * share
+            size = lambda t: t.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+            now = v[:, j] + ahead[:, j] * (am * lead / size(ahead[:, j])).clamp(max=1)
+            w = want[:, j] * (vm / size(want[:, j])).clamp(max=1)
+            new.append(now + (w - now) * (am * self.cfg.control_dt / size(w - now)).clamp(max=1))
+        base = torch.minimum(torch.maximum(x + lag * torch.cat(new, -1), self.act_lo[:6]), self.act_hi[:6])
+        return torch.cat([base, ctrl[:, 6:]], -1)
+
     def _forward_position(self) -> None:
         """Kinematics + collision for all worlds (cheap: replays a captured CUDA graph)."""
         torch.cuda.synchronize(self.device)
