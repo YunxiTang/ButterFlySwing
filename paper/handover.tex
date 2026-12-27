@@ -63,7 +63,7 @@ We use this object to ask what it takes for skills to compose. One answer recurs
 \item \textbf{In the practice.} A policy that imitates five experts completes 80.7\pct{} of the commands in random sequences, and fails mostly in transitions that the experts do not know either. Reinforcement learning on whole sequences raises this to 99.6\pct{} (\cref{sec:unified}). Single tricks started from grips that other tricks left give most of this gain; whole sequences make long chains reliable.
 \end{itemize}
 
-The way out of the chaplin shows why success alone is the wrong measure. None of our policies could take the knife out of the spin in more than 0.8\pct{} of attempts, so we trained an expert to catch it. One that catches the knife closed works about as well as one that catches it open, but the next trick then fails after about a quarter of its catches. We keep the catch that the \emph{next} trick can use. The final policy performs six tricks on command and completes 99.4\pct{} of random lists of six to ten tricks, each ending with a chaplin.
+The way out of the chaplin shows why success alone is the wrong measure. None of our policies could take the knife out of the spin in more than 0.8\pct{} of attempts, so we trained an expert to catch it. One that catches the knife closed works about as well as one that catches it open, but the next trick then fails after about a quarter of its catches. We keep the catch that the \emph{next} trick can use.
 
 A related gap appears where no second skill is involved. A learned world model predicts the knife to within 4\,mm over 16 steps on expert data. Yet a policy trained through this model drops the knife in 94.2\pct{} of episodes, in part because it leaves the states on which the model is accurate (\cref{sec:wm}).
 
@@ -71,7 +71,7 @@ In summary, we contribute
 \begin{itemize}
 \item a GPU-parallel simulation of a dexterous hand and an articulated balisong, with tasks that account for drops and blade contact (\cref{sec:sim});
 \item evidence, from pairs of experts and from one policy that imitates them, that skills which are reliable alone fail in sequence, three ways to train on the handovers, and a controlled comparison of what the practice must contain (\cref{sec:practice});
-\item one policy that performs six tricks in any order that the state of the knife allows, including the way into and out of a chaplin (\cref{sec:unified,sec:chaplin});
+\item one policy that performs six tricks in any order that the state of the knife allows, including the way into and out of a chaplin, and completes 99.4\pct{} of random lists of six to ten tricks (\cref{sec:unified,sec:chaplin});
 \item an analysis of why training through an accurate world model fails here (\cref{sec:wm}).
 \end{itemize}
 
@@ -105,7 +105,7 @@ All results are in simulation. Apart from the comparison in \cref{sec:practice},
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{teaser.jpg}
+\includegraphics[width=0.74\columnwidth]{teaser.jpg}
 \caption{The simulated Sharpa Wave hand during a zero-shot flip. The hand has 22 finger joints and a six-axis floating base. The knife's two hinges are passive.}
 \label{fig:teaser}
 \end{figure}
@@ -165,10 +165,10 @@ Episodes last 3\,s unless stated otherwise. One in which the knife leaves the ha
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=\textwidth]{strip_flip.jpg}\\[2pt]
-\includegraphics[width=\textwidth]{strip_rollover.jpg}\\[2pt]
-\includegraphics[width=\textwidth]{strip_chaplin.jpg}\\[2pt]
-\includegraphics[width=\textwidth]{strip_exit.jpg}
+\includegraphics[width=0.92\textwidth]{strip_flip.jpg}\\[2pt]
+\includegraphics[width=0.92\textwidth]{strip_rollover.jpg}\\[2pt]
+\includegraphics[width=0.92\textwidth]{strip_chaplin.jpg}\\[2pt]
+\includegraphics[width=0.92\textwidth]{strip_exit.jpg}
 \caption{Tricks, with time running left to right. Row 1: repeated flips by the zero-shot agent (3\,s). Row 2: one turn of the rollover expert (0.14\,s). Row 3: chaplin from a closed grip by its two experts (0.8\,s); the finger enters the V between blade and handle in the third frame. Row 4: the commanded policy catches the knife out of the chaplin, open (0.4\,s). The clips were selected for success and little blade contact; success rates are given in the text and tables.}
 \label{fig:strips}
 \end{figure*}
@@ -252,9 +252,7 @@ B + C3 & 3 & 76.2 & 64.6 & 66.3 & 42.4 \\
 \end{small}
 \end{table}
 
-\textbf{Staying close to expert data is essential.} \Cref{tab:ablation} varies the behaviour-cloning weight $\beta$ and the data. Without cloning, the agent fails at every trick. A weight of 0.3 is already enough to recover opening and closing, and larger weights mainly help holding and flipping. Adding the exploratory data B lowers success on holding, opening and flipping. A likely reason is that the cloning term then also imitates random actions, most of which lead to a drop.
-
-\textbf{Better experts do not guarantee a better agent.} Data from a later, better opening expert (version C6) raises the agent's air-start opening from 35.7\pct{} to 47.0\pct{}, yet in-hand flipping falls from 94.8\pct{} to 49.7\pct{} and is unstable during training (\cref{app:data}). With one seed per dataset, we cannot separate the effect of the data from training variance.
+\textbf{Staying close to expert data is essential.} \Cref{tab:ablation} varies the behaviour-cloning weight $\beta$ and the data. Without cloning, the agent fails at every trick. A weight of 0.3 is already enough to recover opening and closing, and larger weights mainly help holding and flipping. Adding the exploratory data B lowers success on holding, opening and flipping. A likely reason is that the cloning term then also imitates random actions, most of which lead to a drop. Data from better experts does not always give a better agent (\cref{app:data}).
 
 \section{One Policy on Command}
 \label{sec:unified}
@@ -268,7 +266,7 @@ The zero-shot agent is limited to what its data contains, and there every trick 
 
 \textbf{Rollover.} The reward pays for each new furthest turn about the knife's long axis, so that rocking back and forth earns nothing, and adds a bonus for every completed turn. The expert succeeds in 99.6\pct{} of 2046 episodes that start in grips of the two opening experts, with a median of 19 turns in 3\,s (\cref{app:rollover}).
 
-\textbf{Handovers.} Success on a single trick says little about sequences (\cref{tab:handover}). The original closing expert drops the knife in 75\pct{} of the reverse opener's grips, so the reverse closer had to be trained on them. The two reverse experts then managed one opening and one closing, and never reopened the knife: the closer leaves it rolled by about $133^\circ$ from the pose that the opener was trained on. After training on these grips as well, the pair completes at least two half-flips in 90.4\pct{} of 3\,s episodes.
+\textbf{Handovers.} Success on a single trick says little about sequences (\cref{tab:handover}). The original closing expert drops the knife in 75\pct{} of the reverse opener's grips, so the reverse closer had to be trained on them. The two reverse experts then managed one opening and one closing, and never reopened the knife. After the opener was trained on the closer's grips as well, the pair completes at least two half-flips in 90.4\pct{} of 3\,s episodes.
 
 \begin{table}[t]
 \caption{Success (\%) at a handover between two skills, before and after the later skill was trained on the states that the earlier one leaves.}
@@ -329,7 +327,7 @@ Rollover & -- & -- & 100 & 100 & -- \\
 The policy above practised whole sequences, but it also practised more. To separate the two, we continue from the same imitating policy in three ways, with the same reward and algorithm and 131 million steps each. With \emph{usual starts}, every episode is a single trick, from the knife at rest or, for tricks that need an open knife, from the grip after one ordinary opening. With \emph{recorded grips}, it is again a single trick, but it can also start in the grips that every other trick leaves; we recorded these grips once, from the imitating policy. With \emph{whole sequences}, training is as above.
 
 \begin{table}[t]
-\caption{The same policy after 131 million steps of different practice: success (\%) per trick from three kinds of start, and trials in which the first ten tricks of a random sequence all succeed. Means over three seeds, with the range for ten tricks.}
+\caption{Success (\%) after 131 million steps of different practice: per trick, from three kinds of start, and for ten tricks in a row. Means over three seeds (range).}
 \label{tab:practice}
 \vskip 0.1in
 \centering
@@ -354,7 +352,7 @@ Whole sequences & 99.1 & 93.6 & \textbf{99.7} & \textbf{96.4} (96--97) \\
 
 \textbf{Start states matter most, sequences for long chains.} Starting the same single tricks in recorded grips raises success within sequences from 71.3\pct{} to 97.7\pct{}. Whole sequences add two more points per trick, which over ten tricks is the difference between 79.9\pct{} and 96.4\pct{}. We have not separated two possible reasons: the grips come from the current policy rather than an earlier one, and a trick is also rewarded for a grip from which the next one succeeds. On the recorded grips themselves, the policy that practised them is better.
 
-Not every handover has to be practised. A reverse closing after a rollover improves from 16.2\pct{} to 77.5\pct{} with usual starts alone, so part of the gain for this pair in \cref{tab:handover} comes from a better reverse closing. \Cref{app:practice} lists all transitions.
+Not every handover has to be practised: after a rollover, a reverse closing improves from 16.2\pct{} to 77.5\pct{} with usual starts alone, which explains part of its gain in \cref{tab:handover,fig:puzzle} (\cref{app:practice}).
 
 \section{Chaplin}
 \label{sec:chaplin}
@@ -399,9 +397,46 @@ Keeping the chaplin expert fixed failed: after 40 minutes of training, no closed
 
 We extend the commanded policy with the chaplin as a sixth command and 18 inputs that describe the V and the spin. It continues with DAgger on two simulations at once: trick sequences, where the five-trick policy is the teacher, and chaplins, where the pickup policy and the chaplin expert are. The result moves all 28 joints directly, without an underlying controller.
 
-\textbf{Leaving the spin.} None of our policies could take the knife out of the chaplin: at most 0.8\pct{} of their attempts succeeded. We trained a further expert with PPO, from recorded spins, to bring the knife back into the palm and open. An expert that catches the knife closed worked about as well, but the next trick then failed after about a quarter of its catches, so we dropped it. The open grips also differ from those in which other tricks end, and the five-trick policy first practised from them. The motion of the base is capped during the training of the catch, so that an arm could follow it (\cref{app:arm}). These two networks teach the six-trick policy in a third simulation, which starts in that policy's own spins. In all simulations, a third of the finished tricks stay commanded for up to 4\,s, so that the policy learns to hold the knife while it waits.
+\textbf{Leaving the spin.} None of our policies could take the knife out of the chaplin: at most 0.8\pct{} of their attempts succeeded. We trained a further expert with PPO, from recorded spins, to bring the knife back into the palm and open. The grips after this catch differ from those in which other tricks end, and the five-trick policy first practised from them. The motion of the base is capped during the training of the catch, so that an arm could follow it (\cref{app:arm}). These two networks teach the six-trick policy in a third simulation, which starts in that policy's own spins. In all simulations, a third of the finished tricks stay commanded for up to 4\,s, so that the policy learns to hold the knife while it waits.
 
-\textbf{From one network to a mixture.} A single network of the size used so far copies the capped catch imperfectly: it catches 98.4 to 99.0\pct{} of the knives, against 99.3\pct{} for its teacher, and further training did not help. We therefore split it into a mixture~\citep{jacobs1991adaptive} of small networks. The command selects one network per trick. The catch shares its command with an ordinary opening, so a small classifier, trained with labels, recognises it from the observation and blends in two further networks, for the fingers and for the base. Where a single network is all of the teacher (three of the tricks and the fingers in the catch), we copy it and leave it fixed; the rest continues with DAgger. The result is one policy with one input and one command, but it is partly assembled from specialists rather than distilled into shared weights.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.6mm]},
+  b/.style={draw, rounded corners=1.5pt, align=center, inner sep=2pt},
+  t/.style={b, minimum width=19mm, minimum height=3.6mm, text height=1.35ex, text depth=0.35ex},
+  fixed/.style={fill=gray!25}, learn/.style={fill=blue!12}]
+\node[b, minimum width=17mm] (x) at (0,0) {\textbf{135 inputs} $x$\\[1pt] hand, knife 105\\ command $k$ 6\\ turn so far 7\\ V and spin 17};
+\foreach \n/\s [count=\i] in {open/fixed, reverse open/learn, close/learn, reverse close/fixed, rollover/fixed, chaplin/learn}
+  \node[t,\s] (f\i) at (2.75,2.42-0.42*\i) {\n};
+\node[t,learn] (w) at (2.75,-0.72) {catch? (classifier)};
+\node[t,learn] (gb) at (2.75,-1.3) {catch, hand base};
+\node[t,fixed] (gf) at (2.75,-1.88) {catch, fingers};
+\draw[dashed, rounded corners=2pt, gray] (1.68,2.27) rectangle (3.82,-0.37);
+\node[b] (s) at (5.0,0.95) {$f_k(x)$:\\ selected by\\ command $k$};
+\node[b] (m) at (5.0,-1.3) {blend\\ with $p$};
+\node[b] (a) at (6.75,-1.3) {28 joint\\ targets};
+\draw[->] (x.east) -- ++(0.28,0) |- (1.68,0.95);
+\draw[->] (x.east) -- ++(0.28,0) |- (w.west);
+\draw[->] (x.east) -- ++(0.28,0) |- (gb.west);
+\draw[->] (x.east) -- ++(0.28,0) |- (gf.west);
+\draw[->] (3.82,0.95) -- (s);
+\draw[->] (s) -- node[right] {$1-p$} (m);
+\draw[->] (w.east) -- ++(0.2,0) node[above right=-1pt and -2pt] {$p$} |- ([yshift=1.6mm]m.west);
+\draw[->] (gb.east) -- (m.west);
+\draw[->] (gf.east) -- ++(0.2,0) |- ([yshift=-1.6mm]m.west);
+\draw[->] (gf) -- (gb);
+\draw[->] (m) -- (a);
+\end{tikzpicture}
+\caption{The six-trick policy. Grey networks are fixed copies of a teacher; blue ones are trained by imitation. The command selects one of the six trick networks, and a classifier decides how much of the catch networks to use.}
+\label{fig:moe}
+\end{figure}
+
+\textbf{From one network to a mixture.} A single network of the size used so far copies the capped catch imperfectly: it catches 98.4 to 99.0\pct{} of the knives, against 99.3\pct{} for its teacher, and further training did not help. We therefore split it into a mixture~\citep{jacobs1991adaptive} of small networks (\cref{fig:moe,app:arch}). The command $k$ selects one network $f_k$ per trick. The catch shares its command with an ordinary opening, so a small classifier, trained with labels, estimates from the observation $x$ the probability $p$ of being in a catch, and blends in two further networks, for the base and for the fingers:
+\begin{equation}
+a=(1-p)\,f_k(x)+p\,\big[g_{\mathrm{base}}(x),\,g_{\mathrm{fingers}}(x)\big].
+\label{eq:moe}
+\end{equation}
+Where a single network is all of the teacher (three of the tricks and the fingers in the catch), we copy it and leave it fixed; the rest continues with DAgger. The result is one policy with one input and one command, but it is partly assembled from specialists rather than distilled into shared weights.
 
 \begin{table}[t]
 \caption{The six-trick policy (deterministic actions).}
@@ -472,13 +507,13 @@ Second, the cloned policy hardly uses the knife state. Perturbing the hand joint
 
 \section{Limitations}
 
-All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for the arm that we assume in 37\pct{} of the six-trick policy's ordinary time steps and in most steps of the chaplin.
+All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for our assumed arm in 37\pct{} of the six-trick policy's ordinary time steps and in most steps of the chaplin.
 
 Except in \cref{sec:practice}, we report one training seed per configuration. We compare with no other zero-shot method, and changed several things at once in some of the steps that made a trick learnable. Those steps are accounts of what worked, not ablations. The comparison in \cref{sec:practice} leaves out the chaplin and starts from a policy that had met every handover while imitating the experts. The zero-shot agent is limited to opening, closing and their repetition in one direction; the other tricks have not been trained into it, and catching a thrown knife remains largely unsolved. Blade contact is penalised but not excluded: for the zero-shot agent it occurs in 1.8 to 8.0\pct{} of time steps, depending on the task.
 
 \section{Conclusion}
 
-One agent, trained without task rewards on chained opening and closing experts, can hold, open, close and repeatedly flip a simulated butterfly knife when given only a reward function for each. One commanded policy performs six tricks and chains them in almost any order, including a chaplin and the way out of it. Some tricks were hard to learn on their own, but good single tricks were not enough in either case. They composed once each skill had been trained on the states that the others leave behind, whether by choosing start states, by training two policies together, or by reinforcement on random sequences. In our comparison, the start states mattered most, and whole sequences made long chains reliable. The world model shows the same gap from the other side: accuracy on expert states did not help a policy that leaves them. Natural next steps are training the zero-shot agent on all six tricks, motions that an arm can follow, repeated seeds for the other results, and transfer to hardware with a blunt training knife.
+One agent, trained without task rewards on chained experts, can hold, open, close and repeatedly flip a simulated butterfly knife when given only a reward function for each. One commanded policy performs six tricks and chains them in almost any order. In both cases, good single tricks were not enough. They composed once each skill had been trained on the states that the others leave behind, whether by choosing start states, by training two policies together, or by reinforcement on random sequences. In our comparison, the start states mattered most, and whole sequences made long chains reliable. The world model shows the same gap from the other side: accuracy on expert states did not help a policy that leaves them. Next steps are a zero-shot agent for all six tricks, motions that an arm can follow, more seeds, and hardware with a blunt training knife.
 
 \section*{AI Disclosure Statement}
 
@@ -549,7 +584,7 @@ Catch the chaplin$^{g}$ & spinning knife & -- & 99.3 & 99.7 \\
 
 \textbf{Flip expert.} The expert trained directly on flipping is paid for progress towards the next half-flip and for each completed one, and is given the memory needed to track this. After one billion steps it reached 0.46 half-flips per episode.
 
-\textbf{Comparison of versions.} \Cref{tab:data} compares agents trained on successive versions. During the run on C6, in-hand flipping stood at 89.6\pct{} after 0.25 million updates, 16.4\pct{} after 0.5 million and 74.8\pct{} after 1.5 million. The other tasks showed no comparable swings. One possible cause is the proxy reward, which measures handle speed rather than completed flips: small changes in the inferred $z_r$ could then select quite different behaviour. We have not tested this explanation.
+\textbf{Comparison of versions.} \Cref{tab:data} compares agents trained on successive versions. Data from a later, better opening expert (C6) raises the agent's air-start opening from 35.7\pct{} to 47.0\pct{}, yet in-hand flipping falls from 94.8\pct{} to 49.7\pct{}. With one seed per dataset, we cannot separate the effect of the data from training variance. During the run on C6, in-hand flipping stood at 89.6\pct{} after 0.25 million updates, 16.4\pct{} after 0.5 million and 74.8\pct{} after 1.5 million. The other tasks showed no comparable swings. One possible cause is the proxy reward, which measures handle speed rather than completed flips: small changes in the inferred $z_r$ could then select quite different behaviour. We have not tested this explanation.
 
 \begin{table}[h]
 \caption{Effect of the expert-data version ($\beta=3$, success, \%).}
@@ -693,6 +728,40 @@ All & 79.3 & 69.5--74.3 & 97.2--98.5 & 99.7--99.8 \\
 \end{small}
 \end{table}
 
+\section{Architecture of the Commanded Policy}
+\label{app:arch}
+
+\textbf{Inputs.} All networks of the six-trick policy (\cref{fig:moe}) read the same 135 values: the 105 of \cref{app:sim}, the trick as a one-hot vector (6), how far the knife has turned since the command (7), and a description of the chaplin (17). The last group holds the position of the index finger relative to the V between blade and handle, whether the finger is in it, the roll of the knife and the time since the command, and the angle, speed and tilt of the orbit. It is zero while another trick is commanded. Every input is normalised by a fixed mean and variance and clipped to $\pm5$. The five-trick policy is a single network with the first 105 values, five commands and the same seven values as inputs.
+
+\textbf{Networks.} All are fully connected with ELU activations (\cref{tab:arch}). There is no recurrence and no attention: what a trick needs to remember is part of the input. The outputs are joint position targets in $[-1,1]^{28}$, 6 for the base and 22 for the fingers. The network for the base in the catch also sees the base motion that the catch expert proposes, because the expert's own motion is capped and has to be corrected accordingly. \Cref{eq:moe} combines the outputs.
+
+\begin{table}[h]
+\caption{The networks of the six-trick policy.}
+\label{tab:arch}
+\vskip 0.1in
+\centering
+\begin{small}
+\begin{tabular}{llccl}
+\toprule
+Network & Hidden units & Outputs & Weights & Origin \\
+\midrule
+Open, reverse close, rollover & 1024, 512, 256 & 28 & 3 $\times$ 0.80\,M & copied from the five-trick teacher, fixed \\
+Close, reverse open, chaplin & 1024, 512, 256 & 28 & 3 $\times$ 0.80\,M & from the single network, trained further \\
+Catch, fingers & 512, 256, 128 & 22$^{a}$ & 0.24\,M & copied from the catch expert, fixed \\
+Catch, base & 1024, 512, 256 & 6 & 0.80\,M & from the single network, trained further \\
+Classifier & 256, 128 & 1 & 0.07\,M & trained with labels \\
+\midrule
+Total & & & 5.92\,M & 3.28\,M of them trained \\
+\bottomrule
+\multicolumn{5}{@{}l@{}}{\footnotesize \note{$^{a}$It has 28 outputs; the other six are an input of the network for the base.}}
+\end{tabular}
+\end{small}
+\end{table}
+
+\textbf{Selection.} The command, not a learned gate, selects among the trick networks, so that only one of them determines the action and tricks cannot disturb each other in training. Only the catch has to be recognised. The classifier is trained with a cross-entropy loss, weighted by 0.01, on whether a recorded state belongs to a catch.
+
+\textbf{Loss.} The other trained networks minimise the mean squared distance to the teacher's action on equal shares of states from the three simulations. In the third, errors of the base count four times, since small ones make large accelerations, and states during a catch five times.
+
 \section{Commanded Policy: Speed and Waiting}
 \label{app:pairs}
 
@@ -718,7 +787,7 @@ With the five-trick policy, a trick takes 0.27 to 0.49\,s on average, and the bl
 
 These closed grips were recorded during trick sequences with added action noise. From the cleaner grips that the commanded policy leaves, 99.7\pct{} of 4096 trials succeed after a closing and 99.9\pct{} after a reverse closing. From the closed knife at rest, 99.4\pct{} succeed.
 
-\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes. Its networks have the same size, except for the catch expert's fingers (512, 256, 128) and the classifier (256, 128); it has 5.9 million weights in total, against 0.8 million. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 99.5\pct{} of trials after a reverse opening and in at least 99.9\pct{} after the other four.
+\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes. \Cref{app:arch} lists its networks. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 99.5\pct{} of trials after a reverse opening and in at least 99.9\pct{} after the other four.
 
 \section{Predictability of the Knife}
 \label{app:wm}

@@ -332,7 +332,44 @@ We extend the commanded policy with the chaplin as a sixth command and 18 inputs
 
 \textbf{Leaving the spin.} None of our policies could take the knife out of the chaplin: at most 0.8\pct{} of their attempts succeeded. We trained a further expert with PPO, from recorded spins, to bring the knife back into the palm and open. An expert that catches the knife closed worked about as well, but the next trick then failed after about a quarter of its catches, so we dropped it. The open grips also differ from those in which other tricks end, and the five-trick policy first practised from them. The motion of the base is capped during the training of the catch, so that an arm could follow it (\cref{app:arm}). These two networks teach the six-trick policy in a third simulation, which starts in that policy's own spins. In all simulations, a third of the finished tricks stay commanded for up to 4\,s, so that the policy learns to hold the knife while it waits.
 
-\textbf{From one network to a mixture.} A single network of the size used so far copies the capped catch imperfectly: it catches 98.4 to 99.0\pct{} of the knives, against 99.3\pct{} for its teacher, and further training did not help. We therefore split it into a mixture~\citep{jacobs1991adaptive} of small networks. The command selects one network per trick. The catch shares its command with an ordinary opening, so a small classifier, trained with labels, recognises it from the observation and blends in two further networks, for the fingers and for the base. Where a single network is all of the teacher (three of the tricks and the fingers in the catch), we copy it and leave it fixed; the rest continues with DAgger. The result is one policy with one input and one command, but it is partly assembled from specialists rather than distilled into shared weights.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.6mm]},
+  b/.style={draw, rounded corners=1.5pt, align=center, inner sep=2pt},
+  t/.style={b, minimum width=19mm, minimum height=3.6mm, text height=1.35ex, text depth=0.35ex},
+  fixed/.style={fill=gray!25}, learn/.style={fill=blue!12}]
+\node[b, minimum width=17mm] (x) at (0,0) {\textbf{135 inputs} $x$\\[1pt] hand, knife 105\\ command $k$ 6\\ turn so far 7\\ V and spin 17};
+\foreach \n/\s [count=\i] in {open/fixed, reverse open/learn, close/learn, reverse close/fixed, rollover/fixed, chaplin/learn}
+  \node[t,\s] (f\i) at (2.75,2.42-0.42*\i) {\n};
+\node[t,learn] (w) at (2.75,-0.72) {catch? (classifier)};
+\node[t,learn] (gb) at (2.75,-1.3) {catch, hand base};
+\node[t,fixed] (gf) at (2.75,-1.88) {catch, fingers};
+\draw[dashed, rounded corners=2pt, gray] (1.68,2.27) rectangle (3.82,-0.37);
+\node[b] (s) at (5.0,0.95) {$f_k(x)$:\\ selected by\\ command $k$};
+\node[b] (m) at (5.0,-1.3) {blend\\ with $p$};
+\node[b] (a) at (6.75,-1.3) {28 joint\\ targets};
+\draw[->] (x.east) -- ++(0.28,0) |- (1.68,0.95);
+\draw[->] (x.east) -- ++(0.28,0) |- (w.west);
+\draw[->] (x.east) -- ++(0.28,0) |- (gb.west);
+\draw[->] (x.east) -- ++(0.28,0) |- (gf.west);
+\draw[->] (3.82,0.95) -- (s);
+\draw[->] (s) -- node[right] {$1-p$} (m);
+\draw[->] (w.east) -- ++(0.2,0) node[above right=-1pt and -2pt] {$p$} |- ([yshift=1.6mm]m.west);
+\draw[->] (gb.east) -- (m.west);
+\draw[->] (gf.east) -- ++(0.2,0) |- ([yshift=-1.6mm]m.west);
+\draw[->] (gf) -- (gb);
+\draw[->] (m) -- (a);
+\end{tikzpicture}
+\caption{The six-trick policy. Grey networks are fixed copies of a teacher; blue ones are trained by imitation. The command selects one of the six trick networks, and a classifier decides how much of the catch networks to use.}
+\label{fig:moe}
+\end{figure}
+
+\textbf{From one network to a mixture.} A single network of the size used so far copies the capped catch imperfectly: it catches 98.4 to 99.0\pct{} of the knives, against 99.3\pct{} for its teacher, and further training did not help. We therefore split it into a mixture~\citep{jacobs1991adaptive} of small networks (\cref{fig:moe,app:arch}). The command $k$ selects one network $f_k$ per trick. The catch shares its command with an ordinary opening, so a small classifier, trained with labels, estimates from the observation $x$ the probability $p$ of being in a catch, and blends in two further networks, for the base and for the fingers:
+\begin{equation}
+a=(1-p)\,f_k(x)+p\,\big[g_{\mathrm{base}}(x),\,g_{\mathrm{fingers}}(x)\big].
+\label{eq:moe}
+\end{equation}
+Where a single network is all of the teacher (three of the tricks and the fingers in the catch), we copy it and leave it fixed; the rest continues with DAgger. The result is one policy with one input and one command, but it is partly assembled from specialists rather than distilled into shared weights.
 
 \begin{table}[t]
 \caption{The six-trick policy (deterministic actions).}
@@ -584,6 +621,40 @@ Training starts from the original opening expert. Half of the episodes begin fro
 
 For the test, each opening expert first opens the knife from rest with a new random seed, and the rollover policy then takes over for 3\,s. After one billion steps it succeeds in 99.6\pct{} of 2046 episodes and drops the knife in 0.3\pct{}. The policy from which training started succeeds in 0.5\pct{} in the same test. The median episode contains 19 completed turns, or more than six per second, almost always in the same direction. We have not checked whether a real knife and hand would allow such a speed. Success was already 98.5\pct{} after 315 million steps. Further training mainly made the trick faster, from a median of 9 turns to 19, and cleaner: the blade finally touches the hand in 0.1\pct{} of time steps, and 90\pct{} of episodes succeed with no contact.
 
+\section{Architecture of the Commanded Policy}
+\label{app:arch}
+
+\textbf{Inputs.} All networks of the six-trick policy (\cref{fig:moe}) read the same 135 values: the 105 of \cref{app:sim}, the trick as a one-hot vector (6), how far the knife has turned since the command (7), and a description of the chaplin (17). The last group holds the position of the index finger relative to the V between blade and handle, whether the finger is in it, the roll of the knife and the time since the command, and the angle, speed and tilt of the orbit. It is zero while another trick is commanded. Every input is normalised by a fixed mean and variance and clipped to $\pm5$. The five-trick policy is a single network with the first 105 values, five commands and the same seven values as inputs.
+
+\textbf{Networks.} All are fully connected with ELU activations (\cref{tab:arch}). There is no recurrence and no attention: what a trick needs to remember is part of the input. The outputs are joint position targets in $[-1,1]^{28}$, 6 for the base and 22 for the fingers. The network for the base in the catch also sees the base motion that the catch expert proposes, because the expert's own motion is capped and has to be corrected accordingly. \Cref{eq:moe} combines the outputs.
+
+\begin{table}[h]
+\caption{The networks of the six-trick policy.}
+\label{tab:arch}
+\vskip 0.1in
+\centering
+\begin{small}
+\begin{tabular}{llccl}
+\toprule
+Network & Hidden units & Outputs & Weights & Origin \\
+\midrule
+Open, reverse close, rollover & 1024, 512, 256 & 28 & 3 $\times$ 0.80\,M & copied from the five-trick teacher, fixed \\
+Close, reverse open, chaplin & 1024, 512, 256 & 28 & 3 $\times$ 0.80\,M & from the single network, trained further \\
+Catch, fingers & 512, 256, 128 & 22$^{a}$ & 0.24\,M & copied from the catch expert, fixed \\
+Catch, base & 1024, 512, 256 & 6 & 0.80\,M & from the single network, trained further \\
+Classifier & 256, 128 & 1 & 0.07\,M & trained with labels \\
+\midrule
+Total & & & 5.92\,M & 3.28\,M of them trained \\
+\bottomrule
+\multicolumn{5}{@{}l@{}}{\footnotesize \note{$^{a}$It has 28 outputs; the other six are an input of the network for the base.}}
+\end{tabular}
+\end{small}
+\end{table}
+
+\textbf{Selection.} The command, not a learned gate, selects among the trick networks, so that only one of them determines the action and tricks cannot disturb each other in training. Only the catch has to be recognised. The classifier is trained with a cross-entropy loss, weighted by 0.01, on whether a recorded state belongs to a catch.
+
+\textbf{Loss.} The other trained networks minimise the mean squared distance to the teacher's action on equal shares of states from the three simulations. In the third, errors of the base count four times, since small ones make large accelerations, and states during a catch five times.
+
 \section{Commanded Policy: Speed and Waiting}
 \label{app:pairs}
 
@@ -609,7 +680,7 @@ With the five-trick policy, a trick takes 0.27 to 0.49\,s on average, and the bl
 
 These closed grips were recorded during trick sequences with added action noise. From the cleaner grips that the commanded policy leaves, 99.7\pct{} of 4096 trials succeed after a closing and 99.9\pct{} after a reverse closing. From the closed knife at rest, 99.4\pct{} succeed.
 
-\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes. Its networks have the same size, except for the catch expert's fingers (512, 256, 128) and the classifier (256, 128); it has 5.9 million weights in total, against 0.8 million. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 99.5\pct{} of trials after a reverse opening and in at least 99.9\pct{} after the other four.
+\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes. \Cref{app:arch} lists its networks. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 99.5\pct{} of trials after a reverse opening and in at least 99.9\pct{} after the other four.
 
 \section{Predictability of the Knife}
 \label{app:wm}
