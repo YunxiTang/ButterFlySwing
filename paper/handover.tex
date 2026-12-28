@@ -56,7 +56,7 @@ We ask how \emph{one} policy can chain many such tricks. A butterfly knife, or b
 
 One policy for many tricks faces two problems. The first is the \emph{handover}: a skill is defined not only by what it achieves but also by the states it can start from, and in a sequence those are chosen by the skill before it~\citep{konidaris2009chaining,lee2021chaining,chen2023sequential}. The second is \emph{interference}: when one network learns every trick, improving one can disturb another~\citep{yu2020surgery}. We find that they call for different remedies.
 \begin{itemize}
-\item \textbf{Handovers are solved by the training states.} A policy that practises five tricks from their usual starts masters each of them, but completes ten in a row in only 0.5\pct{} of trials, and it even loses handovers that it knew before. The same practice on states that other tricks leave gives 79.9\pct{}, and on whole sequences 96.4\pct{}. The next trick learns to start from more grips, and in sequences the trick before it also learns to leave better ones (\cref{sec:practice,fig:maps}).
+\item \textbf{Handovers are solved by the training states.} A policy that practises five tricks from their usual starts masters each of them, but completes ten in a row in only 0.5\pct{} of trials, and it even loses handovers that it knew before. The same practice on states that other tricks leave gives 79.9\pct{}, and on whole sequences 96.4\pct{}. Most of the gain comes from the next trick, which learns to start from more grips. In sequences, the trick before it also learns to leave better ones, and this removes most of the remaining failures (\cref{sec:practice,fig:maps}).
 \item \textbf{Interference is reduced by the structure.} Our final policy is a mixture of experts~\citep{jacobs1991adaptive}: one small network per trick, selected by the command, and two for the catch out of a spin, brought in by a classifier (\cref{fig:moe}). On recorded states, such a structure follows its teachers better than one network does, most of all in the tricks that come after a catch, and making the one network larger closes little of the gap (\cref{sec:structure}).
 \end{itemize}
 
@@ -70,7 +70,7 @@ In summary, we contribute
 \item evidence that the same lesson holds for a zero-shot agent trained on offline data, and for a learned world model (\cref{sec:elsewhere}).
 \end{itemize}
 
-All results are in simulation. Apart from the comparison in \cref{tab:practice}, they use one training seed per configuration.
+All results are in simulation. Apart from the comparison of practice in \cref{sec:practice}, they use one training seed per configuration.
 
 \begin{figure}[t]
 \centering
@@ -272,7 +272,7 @@ The three fixed trick networks are thus the same five-trick network. The mixture
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{handover_maps.pdf}
-\caption{Where a trick leaves the knife, and from where the next trick works. (a, b) Position of the knife in the hand at the end of the first trick (dots), after practice on usual starts and on whole sequences. Shading: how often the next trick works from grips around this point, measured on the grips that all recorded policies leave; line: 90\pct{}. Boxes: success from the grips of the same colour. The two handovers were chosen because they change most visibly; the hand and the orientation of the knife also matter but are not shown. (c) Mean success over all twelve handovers when the grips and the next trick come from different policies. One seed.}
+\caption{Where a trick leaves the knife, and from where the next trick works. (a, b) Position of the knife in the hand at the end of the first trick (dots), after practice on usual starts and on whole sequences. Shading: how often the next trick works from grips around this point, measured on the grips that all recorded policies leave; line: 90\pct{}. Boxes: success from the grips of the same colour. The two handovers were chosen because they change most visibly; the hand and the orientation of the knife also matter but are not shown. The seed drawn is the median one in all four cells of (c). (c) Mean success over all twelve handovers when the grips and the next trick come from different policies: mean and standard deviation over three seeds.}
 \label{fig:maps}
 \end{figure*}
 
@@ -307,9 +307,9 @@ Whole sequences & 99.1 & 93.6 & \textbf{99.7} & \textbf{96.4} (96--97) \\
 
 \textbf{Start states matter most, sequences for long chains.} Starting the same single tricks in recorded grips raises success within sequences from 71.3\pct{} to 97.7\pct{}. Whole sequences add two more points per trick, which over ten tricks is the difference between 79.9\pct{} and 96.4\pct{}. On the recorded grips themselves, the policy that practised them is better.
 
-\textbf{Both sides of a handover change.} Does the next trick learn to start from more grips, or does the trick before it learn to leave better ones? We recorded the grips in which each policy completes its tricks, and let every policy try each trick that can follow from each of these grips. \Cref{fig:maps} shows two of the handovers, and \cref{fig:mapsall} all twelve. After practice on usual starts, many grips lie where the next trick fails. After practice on sequences, the next trick works from a larger region, and the grips have also moved into the part of it where it works best. Exchanging only one side recovers part of the gain: from 63.7\pct{} to 88.2\pct{} with the better next trick, to 78.0\pct{} with the better grips, and to 99.5\pct{} with both.
+\textbf{Both sides of a handover change.} Does the next trick learn to start from more grips, or does the trick before it learn to leave better ones? We recorded the grips in which each policy completes its tricks, and let every policy try each trick that can follow from each of these grips. \Cref{fig:maps} shows two of the handovers, and \cref{fig:mapsall} all twelve. After practice on usual starts, many grips lie where the next trick fails. After practice on sequences, the next trick works from a larger region, and the grips have also moved into the part of it where it works best. The first change is the larger one. Over three seeds, success rises from $57.8\pm5.1$\pct{} to $90.6\pm2.1$\pct{} when only the next trick is exchanged, but to $65.3\pm11.0$\pct{} when only the grips are: 14 points in one seed, and 4 in each of the other two. The better grips matter once the next trick can use them. With both, success is $99.6\pm0.1$\pct{}, so they remove nearly all of the failures that the better next trick leaves, in every seed.
 
-This also suggests why whole sequences beat recorded grips. The policy that practised recorded grips accepts at least as many of them as the one that practised sequences, but the grips that it \emph{leaves} are hardly better than those of the policy with usual starts: that policy continues from them in 67.2\pct{} of trials, against 63.7\pct{} from its own and 78.0\pct{} from those of the policy with sequences (\cref{tab:swap}). A trick that is practised alone has no reason to leave a good grip. In a sequence, it is rewarded for one.
+This also suggests why whole sequences beat recorded grips. The policy that practised recorded grips is better at continuing from most grips than the one that practised sequences, and equal to it on that policy's own. It is held back by the grips that it \emph{leaves}: it continues from its own in $97.5\pm1.0$\pct{} of trials, but from those of the policy with sequences in $99.5\pm0.2$\pct{} (\cref{tab:swap}). A trick that is practised alone has no reason to leave a good grip. In a sequence, it is rewarded for one.
 
 Not every handover has to be practised: after a rollover, a reverse closing improves from 16.2\pct{} to 77.5\pct{} with usual starts alone, which explains part of its gain in \cref{tab:handover,fig:puzzle} (\cref{app:practice}).
 
@@ -412,7 +412,7 @@ Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 \\
 
 All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for our assumed arm in 36.5\pct{} of the six-trick policy's ordinary time steps and in nearly all of the 0.4\,s in which the chaplin starts.
 
-Except in the comparison of practice (\cref{tab:practice}), we report one training seed per configuration. The evidence for the mixture is weaker than that for the practice on handovers: the structures were compared on recorded states, and in the simulator the mixture had more training than the single network. The mixture needs a teacher or a label for every part, and does not find its own experts. Some of the steps that made a trick learnable changed several things at once; they are accounts of what worked, not ablations. The comparison in \cref{sec:practice} leaves out the chaplin and starts from a policy that had met every handover while imitating the experts. Blade contact is penalised but not excluded: in 1 to 1.6\pct{} of the catches the edge or tip touches the hand.
+Except in the comparison of practice (\cref{sec:practice}), we report one training seed per configuration. The evidence for the mixture is weaker than that for the practice on handovers: the structures were compared on recorded states, and in the simulator the mixture had more training than the single network. The mixture needs a teacher or a label for every part, and does not find its own experts. Some of the steps that made a trick learnable changed several things at once; they are accounts of what worked, not ablations. The comparison in \cref{sec:practice} leaves out the chaplin and starts from a policy that had met every handover while imitating the experts. Blade contact is penalised but not excluded: in 1 to 1.6\pct{} of the catches the edge or tip touches the hand.
 
 \section{Conclusion}
 
@@ -589,10 +589,10 @@ All & 79.3 & 69.5--74.3 & 97.2--98.5 & 99.7--99.8 \\
 \end{small}
 \end{table}
 
-\textbf{Ends and suitable starts.} For \cref{fig:maps,fig:mapsall,tab:swap}, each policy played random sequences, and we kept 400 states for each of its tricks in which this trick had just been completed. From each state, every policy then tried every trick that can follow, 24{,}000 trials per policy. The five experts were tested in the same way, each with its own trick. The suitable starts are thus known only where some policy leaves a grip. Every handover counts equally here, and all starts are states in which the first trick had succeeded, so the numbers differ from those in \cref{tab:transitions}. After practice on sequences, the closing tricks end in a narrower range of grips: the knife position spreads by 10.1 instead of 19.6\,mm after a closing, and by 8.9 instead of 21.0\,mm after a reverse closing (root of the summed variances). This is not so for every trick. After a reverse opening the spread grows from 11.3 to 26.3\,mm, because the grips form two groups, both of which the next tricks can use.
+\textbf{Ends and suitable starts.} For \cref{fig:maps,fig:mapsall,tab:swap}, each policy played random sequences, and we kept 400 states for each of its tricks in which this trick had just been completed. From each state, every policy then tried every trick that can follow, 24{,}000 trials per policy. The five experts were tested in the same way, each with its own trick. The suitable starts are thus known only where some policy leaves a grip. Every handover counts equally here, and all starts are states in which the first trick had succeeded, so the numbers differ from those in \cref{tab:transitions}. After practice on sequences, the closing tricks end in a narrower range of grips: the knife position spreads by 10 instead of 16 to 20\,mm after a closing, and by 9 to 11 instead of 21 to 26\,mm after a reverse closing (root of the summed variances, range over three seeds). This is not so for every trick. After a reverse opening the spread grows from 9--11 to 26--27\,mm; \cref{fig:mapsall} shows them in two groups, both of which the next tricks can use. The gain from better grips alone differs most between seeds after the two closings: the policy with usual starts opens the knife after a reverse closing by the policy with sequences in 81, 8 and 21\pct{} of trials.
 
 \begin{table}[h]
-\caption{Success (\%) of the next trick, mean over the twelve handovers, by the policy that left the grip (rows) and the one that continues from it (columns). One seed.}
+\caption{Success (\%) of the next trick, mean over the twelve handovers, by the policy that left the grip (rows) and the one that continues from it (columns). For the three kinds of practice, mean $\pm$ standard deviation over three seeds. The experts and the imitating policy exist once; entries with them use the first seed.}
 \label{tab:swap}
 \vskip 0.1in
 \centering
@@ -605,9 +605,9 @@ Grip left by & Experts & Imitation only & Usual starts & Recorded grips & Whole 
 \midrule
 Experts & 73.2 & 71.9 & 67.8 & 97.1 & 91.7 \\
 Imitation only & 74.9 & 72.4 & 70.4 & 97.7 & 93.7 \\
-Usual starts & 72.3 & 68.6 & 63.7 & 94.3 & 88.2 \\
-Recorded grips & 73.1 & 70.1 & 67.2 & 97.1 & 93.2 \\
-Whole sequences & \textbf{80.5} & \textbf{81.7} & \textbf{78.0} & \textbf{99.7} & \textbf{99.5} \\
+Usual starts & 72.3 & 68.6 & $57.8\pm5.1$ & $95.4\pm1.2$ & $90.6\pm2.1$ \\
+Recorded grips & 73.1 & 70.1 & $58.9\pm7.3$ & $97.5\pm1.0$ & $94.5\pm1.2$ \\
+Whole sequences & \textbf{80.5} & \textbf{81.7} & $\mathbf{65.3\pm11.0}$ & $\mathbf{99.5\pm0.2}$ & $\mathbf{99.6\pm0.1}$ \\
 \bottomrule
 \end{tabular}
 \end{small}

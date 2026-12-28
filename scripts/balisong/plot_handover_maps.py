@@ -1,10 +1,11 @@
 """Plots of handover_maps.py: the grips that a trick leaves, and from which grips the next trick works, before and after practice.
 
 Before: practice from the usual starts; after: practice on whole sequences, both from the same imitating policy. Both are drawn in
-the same coordinates, on the same grips (those left by all recorded policies). Needs matplotlib, which is not in the environment
+the same coordinates, on the same grips (those left by all recorded policies). With several seeds, one is drawn and the 2 x 2 table
+shows the mean and the standard deviation over all of them. Needs matplotlib, which is not in the environment
 of the repo; runs on the CPU:
 
-    PYTHONPATH=$PWD uv run --with matplotlib python -m scripts.balisong.plot_handover_maps --maps runs/handover/maps_1.pt --out paper/figs
+    PYTHONPATH=$PWD uv run --with matplotlib python -m scripts.balisong.plot_handover_maps --maps runs/handover/maps_{1,2,3}.pt --draw 2 --out paper/figs
 """
 
 import dataclasses
@@ -17,9 +18,9 @@ import torch
 import tyro
 
 matplotlib.use("pdf")
-import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.lines import Line2D
 
 GREEN = LinearSegmentedColormap.from_list("works", ["#ececec", "#8fd6bd", "#0b7a5a"])
 INK, KINDS = "#191919", {"usual": "#f47230", "sequences": "#257de0"}
@@ -28,7 +29,8 @@ NAMES = {"open": "Open", "close": "Close", "open_rev": "Reverse open", "close_re
 
 @dataclasses.dataclass
 class Args:
-    maps: tuple[str, ...]  # the first one is drawn; all of them, one per seed, count in the 2 x 2 table
+    maps: tuple[str, ...]  # one per seed; all of them count in the 2 x 2 table
+    draw: int = 0  # which of them is drawn
     out: str = "paper/figs"
     show: tuple[str, ...] = ("close_rev>open", "close>open_rev")
 
@@ -90,7 +92,7 @@ def keys(fig, y: float, x0: float, x1: float) -> None:
 
 
 def main_figure(a: Args, seeds: list[Maps]) -> None:
-    m, width, height, bottom = seeds[0], 0.168, 0.50, 0.29
+    m, width, height, bottom = seeds[a.draw], 0.168, 0.50, 0.29
     fig = plt.figure(figsize=(6.75, 2.1))
     for n, pair in enumerate(a.show):
         p, left = tuple(m.tricks.index(k) for k in pair.split(">")), (0.05, 0.45)[n]
@@ -117,7 +119,7 @@ def main_figure(a: Args, seeds: list[Maps]) -> None:
             ax.add_patch(plt.Rectangle((j + 0.02, 1.02 - i), 0.96, 0.96, color=GREEN(np.mean(v) / 100), lw=0))
             ax.text(j + 0.5, 1.5 - i + 0.1 * (len(v) > 1), f"{np.mean(v):.1f}%", ha="center", va="center", fontsize=8.5, color=ink)
             if len(v) > 1:
-                ax.text(j + 0.5, 1.28 - i, f"{min(v):.0f}\u2013{max(v):.0f}", ha="center", va="center", fontsize=6.3, color=ink)
+                ax.text(j + 0.5, 1.28 - i, f"\u00b1 {np.std(v, ddof=1):.1f}", ha="center", va="center", fontsize=6.3, color=ink)
     ax.set(xlim=(0, 2), ylim=(0, 2), xticks=[0.5, 1.5], yticks=[1.5, 0.5])
     ax.set_xticklabels(["usual", "sequ."], fontsize=6.8)
     ax.set_yticklabels(["usual", "sequ."], fontsize=6.8, rotation=90, va="center")
@@ -147,12 +149,13 @@ def main(a: Args) -> None:
     plt.rcParams.update({"font.family": "serif", "font.serif": ["STIXGeneral", "DejaVu Serif"], "mathtext.fontset": "stix", "axes.linewidth": 0.5, "pdf.fonttype": 42})
     seeds = [Maps(p) for p in a.maps]
     main_figure(a, seeds)
-    all_figure(a, seeds[0])
+    all_figure(a, seeds[a.draw])
     m = seeds[0]
     for q in m.givers:
         print("grips of", q, json.dumps({r: [round(s.share(q, r), 1) for s in seeds if q in s.givers and r in s.ok] for r in m.ok}))
-    for k, t in enumerate(m.tricks):  # how far the knife's position spreads at the end of a trick
-        print("spread (mm) after", t, {q: round(float(np.sqrt(m.pos[(m.prev == k) & (m.giver == g)].var(0).sum())), 1) for g, q in enumerate(m.givers)})
+    for k, t in enumerate(m.tricks):  # how far the knife's position spreads at the end of a trick, per seed
+        spread = {q: [round(float(np.sqrt(s.pos[(s.prev == k) & (s.giver == s.givers.index(q))].var(0).sum())), 1) for s in seeds if q in s.givers] for q in m.givers}
+        print("spread (mm) after", t, json.dumps(spread))
 
 
 if __name__ == "__main__":
