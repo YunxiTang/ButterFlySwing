@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import tyro
 
-from scripts.balisong.chain_experts import Expert
+from scripts.balisong.chain_experts import CappedExpert, Expert
 from scripts.balisong.distill_commanded import commanded_obs
 from scripts.balisong.distill_six import ChaplinWorlds, ExitWorlds, five_obs, load_policy
 from scripts.balisong.export_blender import geom_export, poses, visual_geoms
@@ -32,10 +32,11 @@ class Args:
     tricks: tuple[str, ...] = ("open", "close", "chaplin", "open", "rollover", "close", "chaplin", "open_rev", "close_rev")
     checkpoint: str = "checkpoints/balisong/six_tricks/six_tricks.pt"
     experts: bool = False
-    exit_five: str = "checkpoints/balisong/chaplin_exit/five_after_catch.pt"
-    catch_open: str = "checkpoints/balisong/chaplin_exit/catch_open.pt"
+    exit_five: str = "checkpoints/balisong/chaplin_exit/five_after_gentle.pt"
+    catch_open: str = "checkpoints/balisong/chaplin_exit/catch_open_gentle.pt"
+    catch_cap: float = 0.8  # share of the arm's limits that the catch expert was trained to stay within; 0: no cap
     catch_close: str | None = None  # needed for a closing right after a chaplin
-    pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup.pt"  # only for the environment: the experts do not act
+    pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup_gentle.pt"  # only for the environment: the experts do not act
     worlds: int = 1024
     spin_steps: int = 200  # how long each chaplin spins before the next command,
     spin_more: int = 20  # plus up to this (another one in every world): the catch works better at some points of the turn
@@ -53,7 +54,7 @@ def main(a: Args) -> None:
     env, usual = seq.env, dataclasses.replace(seq.env.cfg, drop_below=type(seq.env.cfg)().drop_below, drop_distance=type(seq.env.cfg)().drop_distance)
     wide = env.cfg
     if a.experts:
-        after, catch = load_policy(a.exit_five, dev), [Expert(p, dev) for p in (a.catch_open, a.catch_close) if p]
+        after, catch = load_policy(a.exit_five, dev), [CappedExpert(p, env, a.catch_cap, 0.03) if a.catch_cap else Expert(p, dev) for p in (a.catch_open, a.catch_close) if p]
     everyone, i = torch.ones(N, dtype=torch.bool, device=dev), torch.arange(N, device=dev)
     alive, cost = everyone.clone(), torch.zeros(N, device=dev)
     q, v, u = env.qpos.clone(), env.qvel.clone(), env.ctrl.clone()

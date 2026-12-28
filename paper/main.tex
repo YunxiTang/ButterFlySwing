@@ -45,7 +45,7 @@
 \printAffiliationsAndNotice{}
 
 \begin{abstract}
-Flipping a butterfly knife (balisong) requires a hand to swing, release and re-catch an object whose two handles are not actuated, while keeping the fingers off the blade. We study in simulation how one policy can learn many such tricks with a 22-joint hand. A zero-shot TD-JEPA agent, trained without task rewards on chained rollouts of an opening and a closing expert, completes a full open--close cycle in 94.8\pct{} of episodes when it is given only a reward function. A second policy is told which trick to do and learns six of them by imitation and reinforcement; it completes random sequences of six to ten tricks in 99.4\pct{} of trials, each ending with a chaplin, in which the knife orbits the index finger. A recurring obstacle was the state in which one skill leaves the knife for the next, and the tricks composed once each was also trained on such states. A learned world model fails for a related reason: it predicts the knife to within 4\,mm over 16 steps on expert data, but not in the states that a policy trained through it reaches.
+Flipping a butterfly knife (balisong) requires a hand to swing, release and re-catch an object whose two handles are not actuated, while keeping the fingers off the blade. We study in simulation how one policy can learn many such tricks with a 22-joint hand. A zero-shot TD-JEPA agent, trained without task rewards on chained rollouts of an opening and a closing expert, completes a full open--close cycle in 94.8\pct{} of episodes when it is given only a reward function. A second policy is told which trick to do and learns six of them by imitation and reinforcement; it completes random sequences of six to ten tricks in 99.6\pct{} of trials, each ending with a chaplin, in which the knife orbits the index finger. A recurring obstacle was the state in which one skill leaves the knife for the next, and the tricks composed once each was also trained on such states. A learned world model fails for a related reason: it predicts the knife to within 4\,mm over 16 steps on expert data, but not in the states that a policy trained through it reaches.
 \end{abstract}
 
 \section{Introduction}
@@ -133,7 +133,7 @@ Episodes last 3\,s unless stated otherwise. One in which the knife leaves the ha
 \includegraphics[width=\textwidth]{strip_rollover.jpg}\\[2pt]
 \includegraphics[width=\textwidth]{strip_chaplin.jpg}\\[2pt]
 \includegraphics[width=\textwidth]{strip_exit.jpg}
-\caption{Tricks, with time running left to right. Row 1: repeated flips by the zero-shot agent (3\,s). Row 2: one turn of the rollover expert (0.14\,s). Row 3: chaplin from a closed grip by its two experts (0.8\,s); the finger enters the V between blade and handle in the third frame. Row 4: the commanded policy catches the knife out of the chaplin, open (0.4\,s). The clips were selected for success and little blade contact; success rates are given in the text and tables.}
+\caption{Tricks, with time running left to right. Row 1: repeated flips by the zero-shot agent (3\,s). Row 2: one turn of the rollover expert (0.14\,s). Row 3: chaplin from a closed grip by the first version of its two experts (0.8\,s); the finger enters the V between blade and handle in the third frame. Row 4: an earlier commanded policy catches the knife out of the chaplin, open (0.4\,s). The clips were selected for success and little blade contact; success rates are given in the text and tables.}
 \label{fig:strips}
 \end{figure*}
 
@@ -249,7 +249,7 @@ Reverse close $\rightarrow$ reverse open, $\geq$2 half-flips & 0.0 & 90.4 \\
 Reverse open $\rightarrow$ close & 23.5$^{a}$ & 100 \\
 Rollover $\rightarrow$ reverse close & 17.3$^{a}$ & 100 \\
 Closed grip $\rightarrow$ chaplin & 0.0 & 93.7 \\
-Chaplin $\rightarrow$ open in the palm & $\leq$0.8 & 99.7$^{b}$ \\
+Chaplin $\rightarrow$ open in the palm & $\leq$0.8 & 99.6$^{b}$ \\
 \bottomrule
 \multicolumn{3}{@{}p{0.97\columnwidth}@{}}{\footnotesize \note{$^{a}$One network that imitates the experts; after: the same network with PPO on random sequences. $^{b}$Final six-trick policy. The start states were not the only change in every row; see the text.}}
 \end{tabular}
@@ -330,7 +330,7 @@ Keeping the chaplin expert fixed failed: after 40 minutes of training, no closed
 
 We extend the commanded policy with the chaplin as a sixth command and 18 inputs that describe the V and the spin. It continues with DAgger on two simulations at once: trick sequences, where the five-trick policy is the teacher, and chaplins, where the pickup policy and the chaplin expert are. The result moves all 28 joints directly, without an underlying controller.
 
-\textbf{Leaving the spin.} None of our policies could take the knife out of the chaplin: at most 0.8\pct{} of their attempts succeeded. We trained a further expert with PPO, from recorded spins, to bring the knife back into the palm and open. An expert that catches the knife closed worked about as well, but the next trick then failed after about a quarter of its catches, so we dropped it. The open grips also differ from those in which other tricks end, and the five-trick policy first practised from them. The motion of the base is capped during the training of the catch, so that an arm could follow it (\cref{app:arm}). These two networks teach the six-trick policy in a third simulation, which starts in that policy's own spins. In all simulations, a third of the finished tricks stay commanded for up to 4\,s, so that the policy learns to hold the knife while it waits.
+\textbf{Leaving the spin.} None of our policies could take the knife out of the chaplin: at most 0.8\pct{} of their attempts succeeded. We trained a further expert with PPO, from recorded spins, to bring the knife back into the palm and open. An expert that catches the knife closed worked about as well, but the next trick then failed after about a quarter of its catches, so we dropped it. The open grips also differ from those in which other tricks end, and the five-trick policy first practised from them. The motion of the base is capped while the spin and the catch are trained, so that an arm could follow it (\cref{app:arm}). These two networks teach the six-trick policy in a third simulation, which starts in that policy's own spins. In all simulations, a third of the finished tricks stay commanded for up to 4\,s, so that the policy learns to hold the knife while it waits.
 
 \begin{figure}[t]
 \centering
@@ -383,24 +383,24 @@ Where a single network is all of the teacher (three of the tricks and the finger
 Test & Success (\%) \\
 \midrule
 One of the first five tricks after another & 99.9--100 \\
-Open / reverse open, from rest & 99.8 / 99.3 \\
-Six half-flips in a row, usual / reverse & 99.8 / 99.5 \\
-Knife still held after a 5\,s wait & 99.5--100 \\
-Chaplin for 5\,s, after a closing & 99.5 \\
-Chaplin for 5\,s, from rest & 98.9 \\
-Catch out of the chaplin & 99.6--99.8 \\
-Catch, then two more tricks & 98.5--99.5 \\
-Lists of 6--10 tricks, chaplin last & 99.4 \\
-Lists of 9--12 tricks, two chaplins inside & 94.5--98.2 \\
+Open / reverse open, from rest & 99.9 / 99.5 \\
+Six half-flips in a row, usual / reverse & 99.9 / 99.2 \\
+Knife still held after a 5\,s wait & 98.6--100 \\
+Chaplin for 5\,s, after a closing & 99.8 \\
+Chaplin for 5\,s, from rest & 99.2 \\
+Catch out of the chaplin & 99.5--99.7 \\
+Catch, then two more tricks & 98.8--99.4 \\
+Lists of 6--10 tricks, chaplin last & 99.6 \\
+Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 \\
 \bottomrule
 \multicolumn{2}{@{}p{0.97\columnwidth}@{}}{\footnotesize \note{Ranges are over tricks or lists. Trials: 8192 per row or list for the chaplin and the catch; 5120 in total for lists that end with a chaplin; 2048 for flips; 1024 for each list with two.}}
 \end{tabular}
 \end{small}
 \end{table}
 
-\textbf{Results.} \Cref{tab:six} summarises the tests. The chaplin stays within one percentage point of its two teachers, and the other five tricks are kept. For whole sequences, we drew ten random lists of six to ten tricks, each containing all six and ending with the chaplin. In 99.4\pct{} of trials, the policy completed its list and kept the knife orbiting for 2.5\,s. Six further lists contain two chaplins each, both followed by further tricks, and are completed in 94.5 to 98.2\pct{} of trials. With the same teachers, the single network completes 91.1 to 94.4\pct{} of the same six lists, but it was also trained for less time.
+\textbf{Results.} \Cref{tab:six} summarises the tests. The chaplin stays within one percentage point of its two teachers, and the other five tricks are kept. For whole sequences, we drew ten random lists of six to ten tricks, each containing all six and ending with the chaplin. In 99.6\pct{} of trials, the policy completed its list and kept the knife orbiting for 2.5\,s. Six further lists contain two chaplins each, both followed by further tricks, and are completed in 95.3 to 97.5\pct{} of trials. An earlier mixture, with a faster spin, completes 94.5 to 98.2\pct{} of the same lists, and a single network with its teachers 91.1 to 94.4\pct{}, but after less training.
 
-The policy catches the knife within a median of 0.4\,s. Most of the failures after a catch are closings that get stuck in the caught grip. How often this happens depends on where in the turn the command comes. Without the cap on the base, the catch was the fastest part of the motion: more than 99\pct{} of its time steps exceeded our assumed limits for an arm, mainly because the hand turned too quickly. With it, this falls to about 3\pct{}, and the catch succeeds no less often. In 4 to 5\pct{} of the catches the edge or tip of the blade touches the hand (\cref{app:arm}).
+The policy catches the knife within a median of 0.4\,s. Most of the failures after a catch are closings that get stuck in the caught grip. How often this happens depends on where in the turn the command comes. Without the cap on the base, the catch was the fastest part of the motion: more than 99\pct{} of its time steps exceeded our assumed limits for an arm, mainly because the hand turned too quickly. With it, this falls to about 7 to 8\pct{}, and the catch succeeds no less often. In 1 to 1.6\pct{} of the catches the edge or tip of the blade touches the hand (\cref{app:arm}).
 
 \section{Why Training Through a World Model Fails}
 \label{sec:wm}
@@ -440,7 +440,7 @@ Second, the cloned policy hardly uses the knife state. Perturbing the hand joint
 
 \section{Limitations}
 
-All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for the arm that we assume in 37\pct{} of the six-trick policy's ordinary time steps and in most steps of the chaplin.
+All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for the arm that we assume in 36.5\pct{} of the six-trick policy's ordinary time steps and in nearly all of the 0.4\,s in which the chaplin starts.
 
 We report one training seed per configuration, compare with no other zero-shot method, and changed several things at once in some of the steps that made a trick learnable. Those steps are therefore accounts of what worked, not ablations. The zero-shot agent is limited to opening, closing and their repetition in one direction; the other tricks have not been trained into it, and catching a thrown knife remains largely unsolved. Blade contact is penalised but not excluded: for the zero-shot agent it occurs in 1.8 to 8.0\pct{} of time steps, depending on the task.
 
@@ -485,8 +485,8 @@ Reverse open & closed, at rest & -- & 99.1 & 99.5 \\
 Reverse close & reverse open grip & -- & 97.3 & 100 \\
 Reverse flips$^{b}$ & closed, at rest & -- & 90.4$^{d}$ & 99.2 \\
 Rollover$^{e}$ & open grip & -- & 99.6 & 100 \\
-Chaplin$^{f}$ & after closing & -- & 99.7$^{d}$ & 99.5 \\
-Catch the chaplin$^{g}$ & spinning knife & -- & 99.3 & 99.7 \\
+Chaplin$^{f}$ & after closing & -- & 99.6$^{d}$ & 99.8 \\
+Catch the chaplin$^{g}$ & spinning knife & -- & 99.2 & 99.6 \\
 \bottomrule
 \multicolumn{5}{@{}p{0.72\textwidth}@{}}{\footnotesize \note{$^{a}$The five-trick policy for the first five tricks (\cref{sec:unified}) and the six-trick policy for the chaplin and the catch (\cref{sec:six}). A trick counts once its end state has held for 0.1\,s, an easier test than for the experts. $^{b}$At least two half-flips in 3\,s; commanded: six half-flips without a drop. $^{c}$Mixed training starts. $^{d}$Two experts, chained. $^{e}$At least one full turn about the knife's long axis in 3\,s; commanded: two turns. $^{f}$Still orbiting the finger after 5\,s. $^{g}$Back in the palm, open for 0.1\,s; followed by a normal closing.}}
 \end{tabular}
@@ -653,7 +653,7 @@ Total & & & 5.92\,M & 3.28\,M of them trained \\
 
 \textbf{Selection.} The command, not a learned gate, selects among the trick networks, so that only one of them determines the action and tricks cannot disturb each other in training. Only the catch has to be recognised. The classifier is trained with a cross-entropy loss, weighted by 0.01, on whether a recorded state belongs to a catch.
 
-\textbf{Loss.} The other trained networks minimise the mean squared distance to the teacher's action on equal shares of states from the three simulations. In the third, errors of the base count four times, since small ones make large accelerations, and states during a catch five times.
+\textbf{Loss.} The other trained networks minimise the mean squared distance to the teacher's action on equal shares of states from the three simulations. In the second and third, errors of the base count four times, since small ones make large accelerations, and in the third, states during a catch count five times.
 
 \section{Commanded Policy: Speed and Waiting}
 \label{app:pairs}
@@ -663,11 +663,13 @@ With the five-trick policy, a trick takes 0.27 to 0.49\,s on average, and the bl
 \section{Arm Limits and Blade Contact}
 \label{app:arm}
 
-\textbf{Limits.} A hand on a robot arm cannot be accelerated as freely as our floating base. We assumed limits of 1.7\,m/s, 13\,m/s$^2$, 2.5\,rad/s and 25\,rad/s$^2$. In the last 630 million steps of the five-trick policy, a penalty on exceeding them lowered the share of time steps above a limit from 99.3\pct{} early in this stage to 43.9\pct{} at its end, without loss of success. For the six-trick policy, it is 37\pct{} in ordinary tricks.
+\textbf{Limits.} A hand on a robot arm cannot be accelerated as freely as our floating base. We assumed limits of 1.7\,m/s, 13\,m/s$^2$, 2.5\,rad/s and 25\,rad/s$^2$. In the last 630 million steps of the five-trick policy, a penalty on exceeding them lowered the share of time steps above a limit from 99.3\pct{} early in this stage to 43.9\pct{} at its end, without loss of success. For the six-trick policy, it is 36.5\pct{} in ordinary tricks.
 
-\textbf{Chaplin and catch.} The spin itself exceeds a limit in 89\pct{} of its time steps, because the hand must circle fast enough to keep the knife on the finger: its linear acceleration is 1.4 times the limit in the median, while its turning speed stays well below the limit. The catch is different. For our first catch expert, which had no penalty on this motion, the median turning speed is 2.0 times the limit and the median turning acceleration 3.1 times, with a 95th percentile of 6.3 times. Its linear acceleration is close to the limit, at 1.1 times. It exceeds a limit in 99.6\pct{} of time steps. A strong penalty on such motion still left 97.8\pct{}. We then capped the commanded motion of the base at 0.8 times the limits during training. This brings the share down to 4.6\pct{}, and the expert still catches 99.3\pct{} of 4096 knives, against 99.5\pct{} without the cap. The cap must be computed from what the policy observes: a first version kept an internal motion plan, and the six-trick policy could not imitate it.
+\textbf{Chaplin.} Our first chaplin experts turned the knife 5.2 times per second. This exceeds a limit in 89\pct{} of the time steps of the spin: the linear acceleration is 1.4 times the limit in the median, while the turning speed stays well below it. We trained both experts for another two hours with a cap on the motion of the base during the spin. The cap starts at three times the limits and gets tighter, down to 0.8 times, whenever at least 85\pct{} of the training spins still last. The knife then turns 2.7 times per second, no step of the spin exceeds a limit, and success from recorded closed grips is no lower (96.5 against 95.4\pct{} of 4096 trials in the same test). The six-trick policy, which has no cap of its own, copies this: fewer than 0.1\pct{} of its steps in the spin exceed a limit. The way onto the finger, about 0.4\,s, was not capped, and 97 to 98\pct{} of its steps are too fast. An arm could therefore follow the spin but not yet the start of it.
 
-\textbf{Which part of the blade.} The chaplin rests on the blunt spine of the blade, so contact with the blade is expected there and is harmless. We therefore count contacts with the edge or the tip separately for the spin and the catch. During the spin, they do not occur in our measurements, whereas the blade as a whole touches the hand in 56\pct{} of time steps. For the first catch expert, they occur in 0.5\pct{} of time steps and in 7.3\pct{} of 4096 catches, against 17.9\pct{} of time steps for the whole blade; for the capped one, in 5.2\pct{} of catches. When the six-trick policy performs the catch, the edge or tip touches the hand in 4.1 to 4.7\pct{} of 8192 trials and in 0.5 to 2.3\pct{} of time steps, depending on the tricks that follow. These shares include the knives that are never caught.
+\textbf{Catch.} The catch is different. For our first catch expert, which had no penalty on this motion, the median turning speed is 2.0 times the limit and the median turning acceleration 3.1 times, with a 95th percentile of 6.3 times. Its linear acceleration is close to the limit, at 1.1 times. It exceeds a limit in 99.6\pct{} of time steps. A strong penalty on such motion still left 97.8\pct{}. We then capped the commanded motion of the base at 0.8 times the limits during training. This brings the share down to 4.6\pct{}, and the expert still catches 99.3\pct{} of 4096 knives, against 99.5\pct{} without the cap. The cap must be computed from what the policy observes: a first version kept an internal motion plan, and the six-trick policy could not imitate it. This catch was trained on the fast spin and holds only 33.8\pct{} of the slower ones. After 200 million more steps on those, it catches 99.2 to 99.4\pct{}, with 4.6 to 4.7\pct{} of time steps over a limit. The six-trick policy follows it less closely, with 7 to 8\pct{}.
+
+\textbf{Which part of the blade.} The chaplin rests on the blunt spine of the blade, so contact with the blade is expected there and is harmless. We therefore count contacts with the edge or the tip separately for the spin and the catch. During the spin, they do not occur in our measurements, whereas the blade as a whole touches the hand in 49\pct{} of time steps. For the first catch expert, they occur in 0.5\pct{} of time steps and in 7.3\pct{} of 4096 catches, against 17.9\pct{} of time steps for the whole blade; for the capped one, in 5.2\pct{} of catches, and in 2.7 to 2.9\pct{} after its training on the slower spin. When the six-trick policy performs the catch, the edge or tip touches the hand in 1 to 1.6\pct{} of 8192 trials and in 0.09 to 0.79\pct{} of time steps, depending on the tricks that follow. These shares include the knives that are never caught.
 
 \section{Chaplin: Earlier Stages and Tests}
 \label{app:chaplin}
@@ -678,9 +680,9 @@ With the five-trick policy, a trick takes 0.27 to 0.49\,s on average, and the bl
 
 \textbf{Pickup.} Once the finger is in the V, control passes to the chaplin expert with a probability of 0.3 per step. In the reverse curriculum, parts of a path with an uncertain outcome are also chosen often. We allowed more time for the pickup than in the failed run and added a small penalty for running out of it, because the policy had otherwise learned to hold the knife still. The run in \cref{fig:curve} continued from the failed one, whose success rate was zero. After 33 minutes of the second run, in 95.6\pct{} of 4096 trials the knife still orbits the finger 5\,s after the handover, at 5.2 turns per second, and in 93.0\pct{} the edge never touches the hand. The knife reaches the finger after a median of 0.42\,s.
 
-These closed grips were recorded during trick sequences with added action noise. From the cleaner grips that the commanded policy leaves, 99.7\pct{} of 4096 trials succeed after a closing and 99.9\pct{} after a reverse closing. From the closed knife at rest, 99.4\pct{} succeed.
+These closed grips were recorded during trick sequences with added action noise. From the cleaner grips that the commanded policy leaves, 99.7\pct{} of 4096 trials succeed after a closing and 99.9\pct{} after a reverse closing. From the closed knife at rest, 99.4\pct{} succeed. These numbers are for the first version of the two experts; \cref{app:arm} describes the slower one, which now teaches the six-trick policy.
 
-\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes. \Cref{app:arch} lists its networks. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 99.5\pct{} of trials after a reverse opening and in at least 99.9\pct{} after the other four.
+\textbf{Six-trick policy.} As a single network, with 1024, 512 and 256 hidden units, it was trained for 70 minutes on trick sequences and chaplins, for 170 minutes, in four runs, with waits and catches, and for 90 minutes, in two runs, with the capped catch. The mixture was trained for another 90 minutes, and then for 220 minutes, in two runs, with the slower spin and its catch. In between, the five-trick policy practised for 300 million more steps from the grips after this catch, with those that it had failed from repeated until they made up 30\pct{} of the recorded starts. Its failures in closings from new grips fell from 1.7 to 0.5\pct{}, and the lists with two chaplins that the six-trick policy completes rose from 91.8--95.8 to 95.3--97.5\pct{}. \Cref{app:arch} lists its networks. On recorded states, a mixture of four networks with a learned gate had a larger imitation error than one network per command, except in the catch, for which that layout had no network of its own. Half of the chaplins in training start from closed grips that the policy itself has produced. When a finished trick stays commanded for 5\,s, the knife is still in the hand in 98.6\pct{} of trials after a reverse opening and in at least 100\pct{} after the other four.
 
 \section{Predictability of the Knife}
 \label{app:wm}

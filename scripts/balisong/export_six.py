@@ -26,7 +26,7 @@ from scripts.balisong.trick_sequences import CLOSES, REST, TRICKS, TrickSequence
 class Args:
     out_dir: str
     checkpoint: str = "checkpoints/balisong/six_tricks/six_tricks.pt"
-    pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup.pt"  # only for the environment: the experts do not act
+    pickup: str = "checkpoints/balisong/chaplin_pickup/chaplin_pickup_gentle.pt"  # only for the environment: the experts do not act
     lists: int = 10
     worlds: int = 512  # per list
     min_tricks: int = 6  # with the chaplin
