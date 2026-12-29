@@ -15,7 +15,7 @@ How the zero-shot agent works:
 
 ## Supported tricks
 
-All of them are in simulation, and the GIFs are slowed down (tricks 4x, the sequence 2.5x, flips and chaplin 2x, catch about 3x).
+All of them are in simulation, and the GIFs are slowed down (tricks 4x, the sequence 2.5x, flips, chaplin and thumb spin 2x, catch about 3x).
 
 ### One policy, six tricks
 
@@ -48,6 +48,14 @@ The GIFs in this table show runs without blade contact. The chaplin is by the cu
 [1] The trick is finished, turned the right way, and its end state held for 0.1 s, in random sequences of tricks; flips: 2048 runs of six half-flips without a drop; chaplin: 8192 runs per start. Without a new command, the policy keeps the knife: after 5 s it still holds it in 98.6-100% of runs. The policy and its full test are in [checkpoints/balisong/six_tricks](checkpoints/balisong/six_tricks/README.md).
 
 [2] One PPO expert per trick (two for the flips and the chaplin; the catch has its own). For the first five and the flips, in 3 s episodes, a longer and so harder test than [1]. A dropped knife never counts as a success. The experts are in [ppo_experts](checkpoints/balisong/ppo_experts/README.md), [chaplin_pickup](checkpoints/balisong/chaplin_pickup/README.md) and [chaplin_exit](checkpoints/balisong/chaplin_exit/README.md).
+
+### In progress: the thumb spin
+
+| | Trick | Starts from | Success |
+|---|---|---|---|
+| ![Thumb spin](media/tricks/thumb_spin.gif) | **Thumb spin**: like the chaplin, but round the thumb, about 4.3 turns per second | knife already spinning on the thumb | 97.3% (still spinning after 6 s, 8192 runs) |
+
+This is a new expert, not yet part of the policy above. It cannot bring the knife onto the thumb or catch it afterwards, and it accelerates the hand harder than we assume a robot arm could.
 
 ### Zero-shot agent
 
