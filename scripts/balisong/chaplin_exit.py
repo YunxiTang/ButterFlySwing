@@ -52,7 +52,7 @@ def record_spins(a: Args) -> None:
     """States of the six-trick policy's chaplins, from 0.3 s after the finger got into the V."""
     e, six, rows = ChaplinWorlds(a.pickup, a.num_envs, a.device, a.seed, 10**9), load_policy(a.six, a.device), []
     for _ in range(520):
-        _, done, _ = e.step(e.label() if a.by_experts else six.act(e.six_obs(), True))
+        _, done, _ = e.step(e.label() if a.by_experts else e.drive(six))
         e.restart(done)
         w = e.mode & (e.age > 30) & (torch.rand(a.num_envs, device=e.dev) < 0.02)
         rows.append([x[w].clone() for x in (e.env.qpos, e.env.qvel, e.env.ctrl)])

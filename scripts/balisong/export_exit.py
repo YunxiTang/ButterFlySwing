@@ -75,7 +75,7 @@ def main(a: Args) -> None:
             place(cha, q, v, u)
             entry, spin = torch.full((N,), -1, device=dev), a.spin_steps + torch.randint(0, a.spin_more + 1, (N,), device=dev)
             for t in range(cha.p.pickup_steps + a.spin_steps + a.spin_more):
-                _, done, _ = cha.step(ac.act(cha.six_obs(), True))
+                _, done, _ = cha.step(cha.drive(ac))
                 frames.append(cha.env.qpos.cpu().numpy())
                 running = end == 0
                 alive &= ~(done & running)

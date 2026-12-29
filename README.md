@@ -108,7 +108,7 @@ The catch in the GIF is a rare good one: most knives in this test are already pa
 | Thumb chaplin: the knife orbits the thumb instead of the index finger | 4.3 | 97.3% |
 | Reverse chaplin: the knife orbits the index finger the other way round | 4.5 | 98.7% |
 
-Each is a new expert, tested in 8,192 runs. They start with the knife already spinning on the finger and cannot catch it afterwards. Both accelerate the hand harder than we assume a robot arm could. They are not part of the six-trick policy, and their checkpoints are not included yet.
+Each is a new expert, tested in 8,192 runs. They start with the knife already spinning on the finger and cannot catch it afterwards. Both accelerate the hand harder than we assume a robot arm could. They are not part of the six-trick policy. Checkpoints: [thumb_chaplin](checkpoints/balisong/thumb_chaplin/README.md) and [chaplin_reverse](checkpoints/balisong/chaplin_reverse/README.md).
 
 ### Trick status
 
@@ -304,6 +304,7 @@ All the included results come from runs that continued earlier ones, and we did 
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
 | [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | one expert per trick, with test results |
 | [checkpoints/balisong/chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md), [chaplin_pickup](checkpoints/balisong/chaplin_pickup/README.md), [chaplin_exit](checkpoints/balisong/chaplin_exit/README.md) | the chaplin experts and the way out of it, with test results |
+| [checkpoints/balisong/thumb_chaplin](checkpoints/balisong/thumb_chaplin/README.md), [chaplin_reverse](checkpoints/balisong/chaplin_reverse/README.md) | the experts for the two new spins, with test results |
 | [paper](paper) | paper draft |
 
 ## Limitations

@@ -49,8 +49,9 @@ def parse() -> argparse.Namespace:
     p.add_argument("--blinds", action="store_true", help="throw a slatted light pattern on the set")
     p.add_argument("--dome", default="studio", help="bundled Blender HDRI used as a dome light (studio, interior, ...)")
     p.add_argument("--dome_strength", type=float, default=0.8)
-    p.add_argument("--preset", choices=["default", *PRESETS], default="default",
-                   help="lighting preset from blender_lighting.py; default = the dome + soft key set")
+    p.add_argument("--preset", choices=["default", "white", *PRESETS], default="default",
+                   help="lighting preset from blender_lighting.py; default = the dome + soft key set; white = a fixed camera, matte "
+                        "materials and only the shadow on a white ground, as in the videos of github.com/YunxiTang/hm-ddp")
     p.add_argument("--preset_scale", type=float, default=1.0, help="scale the preset's light positions")
     p.add_argument("--plain", action="store_true", help="no vignette and film grain (grain makes GIFs 3x larger)")
     p.add_argument("--captions", action="store_true", help="show the commanded trick (export_six.py jsons)")
@@ -74,6 +75,45 @@ def principled(name, base, metallic=0.0, roughness=0.5, coat=0.0, anisotropic=0.
     b.inputs["Anisotropic"].default_value = anisotropic
     b.inputs["Specular IOR Level"].default_value = specular
     return m
+
+
+def make_white_materials():
+    def matte(name, *srgb):
+        return principled(name, [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb], roughness=0.45)
+
+    steel = matte("steel", 0.46, 0.48, 0.51)
+    return {"hand": matte("hand_shell", 0.7, 0.7, 0.7), "pad": matte("finger_pad", 0.2, 0.2, 0.2), "steel": steel,
+            "bevel": matte("bevel", 0.66, 0.68, 0.71), "handle": matte("handle", 0.2, 0.2, 0.2), "hardware": steel}
+
+
+def white_set(sc, center: Vector, floor_z: float, azimuth: float, d: float) -> None:
+    """Three studio lights round the camera direction (azimuth from the camera to the subject, rad) and a floor that only catches shadows."""
+    for ob in [o for o in sc.objects if o.type == "LIGHT" or o.name in ("table", "wall", "bounce_card")]:
+        bpy.data.objects.remove(ob, do_unlink=True)
+    me = bpy.data.meshes.new("floor")
+    me.from_pydata([(-60, -60, 0), (60, -60, 0), (60, 60, 0), (-60, 60, 0)], [], [(0, 1, 2, 3)])
+    me.materials.append(principled("floor", (0.604, 0.604, 0.604), roughness=0.9))
+    floor = bpy.data.objects.new("floor", me)
+    sc.collection.objects.link(floor)
+    floor.location.z, floor.is_shadow_catcher = floor_z, True
+    r = 1.3 * d
+    for name, off, elevation, power, size, shadow, color in (
+        ("key", -45, 55, 35, 0.3, True, (1, 1, 1)),
+        ("fill", 60, 20, 5, 1.2, False, (0.95, 0.97, 1)),
+        ("rim", 160, 45, 25, 0.6, False, (1, 0.98, 0.95)),
+    ):
+        az, el = azimuth + math.radians(off), math.radians(elevation)
+        ld = bpy.data.lights.new(name, "AREA")
+        ld.shape, ld.size, ld.energy, ld.use_shadow, ld.color = "DISK", size * d, power * r * r, shadow, color
+        ob = bpy.data.objects.new(name, ld)
+        sc.collection.objects.link(ob)
+        ob.location = center - r * Vector((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), -math.sin(el)))
+        ob.rotation_euler = (center - ob.location).to_track_quat("-Z", "Y").to_euler()
+    world = bpy.data.worlds.new("white")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.08
+    sc.world = world
 
 
 def make_materials():
@@ -172,6 +212,9 @@ def auto_distance(corners, cam_dir, target, orbit, side, lens, aspect, margin) -
 def main() -> None:
     a = parse()
     clip_dir = Path(a.clip_dir)
+    white = a.preset == "white"
+    if white:
+        a.orbit = 0.0
     info = json.loads((clip_dir / "geometry.json").read_text())
     arrays = np.load(clip_dir / "geometry.npz")
     clip = np.load(clip_dir / f"{a.clip}.npz")
@@ -180,7 +223,7 @@ def main() -> None:
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
-    mats = make_materials()
+    mats = make_white_materials() if white else make_materials()
 
     # hand + knife, keyed per control step
     step = a.fps * dt / a.speed  # video frames per control step
@@ -232,6 +275,8 @@ def main() -> None:
     az, el = math.radians(a.azimuth), math.radians(a.elevation)
     cam_dir = (fwd * math.cos(az) + side * math.sin(az)) * math.cos(el) + up * math.sin(el)
     target = smooth_path(0.45 * palm + 0.55 * knife, 0.97)
+    if white:
+        target[:] = (corners.min((0, 1)) + corners.max((0, 1))) / 2
     r_w, r_h = a.width, a.height
     tgt = bpy.data.objects.new("cam_target", None)
     sc.collection.objects.link(tgt)
@@ -240,7 +285,7 @@ def main() -> None:
         tgt.keyframe_insert("location", frame=1 + t * step)
     cam_data = bpy.data.cameras.new("cam")
     cam_data.lens = a.lens
-    cam_data.dof.use_dof = True
+    cam_data.dof.use_dof = not white
     focus = bpy.data.objects.new("focus", None)
     sc.collection.objects.link(focus)
     kf = smooth_path(knife, 0.9)
@@ -265,6 +310,8 @@ def main() -> None:
     need_w = np.array([need[max(0, t - w): t + w + 1].max() for t in range(T)])
     dist_t = np.maximum(smooth_path(need_w, 0.95), need)
     dist_t = np.maximum(dist_t, a.distance)
+    if white:
+        dist_t[:] = dist_t.max()
     dist = float(dist_t.mean())
     print(f"camera distance {dist_t.min():.3f}..{dist_t.max():.3f} m (auto)", flush=True)
     for t in range(0, T, 2):
@@ -446,7 +493,9 @@ def main() -> None:
         bg.inputs["Strength"].default_value = 1.0
     sc.world = world
 
-    if a.preset != "default":
+    if white:
+        white_set(sc, Vector(target[0].tolist()), float(corners[..., 2].min()) - 0.01, math.atan2(-cam_dir.y, -cam_dir.x), dist)
+    elif a.preset != "default":
         # the preset's set (as in ToolManipRetarget viz/blender.py): a cyclorama sweep and the preset's lights on a
         # rig standing on the floor under the subject, +x away from the camera, +y to its left; it replaces the
         # default table, wall, bounce card and lights
@@ -497,12 +546,16 @@ def main() -> None:
     r.resolution_percentage = 100
     r.use_motion_blur = not a.preview
     r.motion_blur_shutter = 0.5
-    r.film_transparent = False
+    r.film_transparent = white
     r.image_settings.file_format = "PNG"
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - High Contrast"
     sc.view_settings.exposure = 0.0
-    if a.preset != "default":
+    if white:
+        r.use_motion_blur = False
+        r.image_settings.color_mode = "RGBA"
+        sc.view_settings.look, sc.view_settings.exposure = "AgX - Medium High Contrast", -1.0
+    elif a.preset != "default":
         sc.view_settings.look = PRESETS[a.preset]["look"]
         sc.view_settings.exposure = PRESETS[a.preset].get("exposure", 0.0)
     cy = sc.cycles
@@ -561,15 +614,20 @@ def main() -> None:
     bpy.ops.render.render(animation=True)
     if a.frames:
         return
-    look = "null" if a.plain else "vignette=angle=PI/4.5,noise=alls=3:allf=t"
+    look = "null" if a.plain or white else "vignette=angle=PI/4.5,noise=alls=3:allf=t"
     if a.captions:
         s = json.loads((clip_dir / f"{a.clip}.json").read_text())
         at = [x * dt / a.speed for x in s["given_at_step"]] + [1e6]
+        ink = "fontcolor=0x1b1c1e" if white else "fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.5"
         for k, name in enumerate(s["tricks"]):
             text = {"open_rev": "reverse open", "close_rev": "reverse close"}.get(name, name).capitalize()
-            look += (f",drawtext=text='{k + 1}  {text}':x=w*0.05:y=h*0.9-th:fontsize=h/20:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.5"
+            look += (f",drawtext=text='{k + 1}  {text}':x=w*0.05:y=h*0.9-th:fontsize=h/20:{ink}"
                      f":enable='gte(t,{at[k]:.3f})*lt(t,{at[k + 1]:.3f})'")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", look,
+    source = ["-framerate", str(a.fps), "-i", str(frames / "f_%04d.png"), "-vf", look]
+    if white:  # the pictures are transparent
+        source = ["-f", "lavfi", "-i", f"color=white:s={a.width}x{a.height}:r={a.fps}", *source[:-2], "-filter_complex",
+                  f"[1:v]format=rgba[a];[0:v]format=gbrp[b];[b][a]overlay=shortest=1:format=gbrp,{look}"]
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *source,
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "slow", str(out)], check=True)
     shutil.rmtree(frames)  # the frames are in the video now
     print("saved", out, flush=True)

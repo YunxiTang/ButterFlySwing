@@ -100,7 +100,7 @@ def main(a: Args) -> None:
     alive, life, edges = five_done.clone(), torch.zeros(N, device=dev), torch.zeros(N, device=dev)
     entry, spin = torch.full((N,), -1, device=dev), [e.env.qpos.cpu().numpy()]
     for t in range(e.p.pickup_steps + a.spin_steps):
-        _, done, _ = e.step(ac.act(e.six_obs(), True))
+        _, done, _ = e.step(e.drive(ac))
         spin.append(e.env.qpos.cpu().numpy())
         alive &= ~done
         entry = torch.where((entry < 0) & e.mode & alive, t + 1, entry)

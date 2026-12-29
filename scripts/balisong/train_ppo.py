@@ -46,6 +46,7 @@ class PPOConfig:
     # the chaplin and one of `hidden_base` for the hand's base during it; empty: a single actor
     hidden_catch: tuple[int, ...] = ()
     hidden_base: tuple[int, ...] = (1024, 512, 256)
+    chaplin_parts: tuple[int, ...] = ()  # sizes of the two networks of a TwoPartChaplin; empty: one network, as for the other tricks
     # the three below are for tasks with large, rare rewards: there the critic's gradient swamped the actor's in the
     # shared clipping and the noisy KL estimate drove the learning rate to its floor (first thumb_rollover run)
     reward_scale: float = 1.0
@@ -116,6 +117,79 @@ def mlp(inp: int, out: int, hidden: tuple[int, ...]) -> nn.Sequential:
     return nn.Sequential(*layers)
 
 
+class TwoPartChaplin(nn.Module):
+    """The chaplin as its two experts do it (train_pickup.py): `way` brings the V onto the finger, then `spin` corrects a fixed
+    circling motion of the hand; both within a share of the arm's limits. An input says which part it is. Two more are the
+    policy's own memory: its targets when the spin began, from which the fingers move to the pose of the spin, and its last
+    correction (`last`). Takes raw observations: those of distill_six.py, then this memory. distill_six.py --two_part fills it."""
+
+    N_ROW = OBS_DIM + 12  # where the chaplin's command is; its other inputs follow
+    N_SIX = N_ROW + 1 + 11 + 6
+
+    def __init__(self, act_dim: int, hidden: tuple[int, ...], n_spin: int = 27, n_param: int = 32):
+        super().__init__()
+        self.way, self.spin = mlp(OBS_DIM + 11, act_dim, hidden), mlp(OBS_DIM + 11 + n_spin, n_spin, hidden)
+        self.way_norm, self.spin_norm = RunningNorm(OBS_DIM + 11), RunningNorm(OBS_DIM + 11 + n_spin)
+        for k, v in {"ids": torch.zeros(n_spin, dtype=torch.long), "scale": torch.zeros(n_spin), "tgt": torch.zeros(act_dim), "b1": torch.zeros(3),
+                     "b2": torch.zeros(3), "param": torch.zeros(n_param), "sign": torch.ones(2), "joints": torch.zeros(4, dtype=torch.long), "lo": torch.zeros(act_dim),
+                     "hi": torch.zeros(act_dim), "lag": torch.zeros(6), "limits": torch.zeros(5), "times": torch.zeros(2)}.items():
+            self.register_buffer(k, v)
+        self.last = None
+
+    def act_of(self, ctrl: torch.Tensor) -> torch.Tensor:
+        return (2 * (ctrl - self.lo) / (self.hi - self.lo) - 1).clamp(-1, 1)
+
+    def ctrl_of(self, action: torch.Tensor) -> torch.Tensor:
+        return self.lo + (action.clamp(-1, 1) + 1) * 0.5 * (self.hi - self.lo)
+
+    def circling(self, tgt0, sin, cos, s, omega, steps) -> torch.Tensor:
+        """ChaplinEnv.controller() for a spin that began with the targets `tgt0`."""
+        amp, k_omega, omega_ref, phase, s0, k_pitch, k_roll, amp_fe, phase_fe, amp_aa, phase_aa = self.param[:11]
+        (spin, _), (roll, pitch, fe, aa) = self.sign, self.joints.tolist()
+        a = torch.atan2(sin, cos) + spin * phase
+        w = (steps * self.times[0] / self.times[1]).clamp(0, 1)
+        r = (amp + k_omega * (omega_ref - omega * spin)).clamp(0, 0.06) * w
+        c = tgt0 + (self.tgt - tgt0) * w[:, None]
+        c[:, pitch] += k_pitch * (s - s0)
+        c[:, roll] += k_roll * (s - s0)
+        d = (r * a.cos())[:, None] * self.b1 + (r * a.sin())[:, None] * self.b2
+        c[:, :3] = torch.stack([d[:, 2], d[:, 1], -d[:, 0]], -1)
+        c[:, fe] += amp_fe * w * (a + spin * phase_fe).cos()
+        c[:, aa] += amp_aa * w * (a + spin * phase_aa).cos()
+        return torch.maximum(torch.minimum(c, self.hi), self.lo)
+
+    def trim(self, ctrl: torch.Tensor, x: torch.Tensor, v: torch.Tensor, last: torch.Tensor) -> torch.Tensor:
+        """BalisongWarpEnv.trim_base."""
+        dt, lead, lag = self.times[0], self.limits[4], self.lag + self.times[0]
+        ahead, want, new = (last - x) / (self.lag - dt) - v, (ctrl[:, :6] - x) / lag, []
+        size = lambda t: t.norm(dim=-1, keepdim=True).clamp(min=1e-9)  # noqa: E731
+        for i, j in ((0, slice(0, 3)), (2, slice(3, 6))):
+            vm, am = self.limits[i], self.limits[i + 1]
+            now = v[:, j] + ahead[:, j] * (am * lead / size(ahead[:, j])).clamp(max=1)
+            w = want[:, j] * (vm / size(want[:, j])).clamp(max=1)
+            new.append(now + (w - now) * (am * dt / size(w - now)).clamp(max=1))
+        base = torch.minimum(torch.maximum(x + lag * torch.cat(new, -1), self.lo[:6]), self.hi[:6])
+        return torch.cat([base, ctrl[:, 6:]], -1)
+
+    def forward(self, raw: torch.Tensor) -> torch.Tensor:
+        o, own = raw[:, :OBS_DIM], raw[:, self.N_SIX :]
+        f, g = raw[:, self.N_ROW + 1 : self.N_ROW + 12], raw[:, self.N_ROW + 12 : self.N_SIX]
+        spinning, steps, slow = f[:, -3] > 0.5, (100 * f[:, -2]).round(), f[:, -1]
+        n = len(self.lo)
+        way = self.ctrl_of(self.way(self.way_norm(torch.cat([o, f], -1))))
+        i = OBS_DIM - n - 6  # sine and cosine of the knife's two joints
+        hinge = torch.atan2(o[:, i : i + 2], o[:, i + 2 : i + 4])
+        turn, side = (v.expand(len(o)) for v in self.sign)
+        y = torch.cat([o, torch.stack([*g[:, :4].T, slow, side, g[:, 4], turn, g[:, 5], *hinge.T], -1), own[:, n:]], -1)
+        x = self.spin(self.spin_norm(torch.nan_to_num(y).clamp(-100, 100))).clamp(-1, 1)
+        self.last = torch.where(spinning[:, None], x, 0.0).detach()
+        c = self.circling(self.ctrl_of(own[:, :n]), g[:, 0], g[:, 1], g[:, 2] / 20, g[:, 3] * 20, steps)
+        c[:, self.ids] += self.scale * x
+        c = torch.maximum(torch.minimum(torch.nan_to_num(c), self.hi), self.lo)
+        c = self.trim(torch.where(spinning[:, None], c, way), o[:, :6], o[:, n : n + 6], self.ctrl_of(o[:, -n:])[:, :6])
+        return torch.nan_to_num(self.act_of(c))
+
+
 class Mixture(nn.Module):
     """An actor for the six-trick policy: one network per commanded trick, and two for the catch out of the chaplin.
 
@@ -129,22 +203,25 @@ class Mixture(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, cfg: PPOConfig, commands: tuple[int, ...]):
         super().__init__()
         self.commands = commands  # where the observation holds the commands, one input per trick
-        self.tricks = nn.ModuleList(mlp(obs_dim, act_dim, cfg.hidden) for _ in commands)
+        self.parts = TwoPartChaplin(act_dim, cfg.chaplin_parts) if cfg.chaplin_parts else None  # in place of the last trick's network
+        n = len(commands) - bool(cfg.chaplin_parts)
+        self.tricks = nn.ModuleList(mlp(obs_dim, act_dim, cfg.hidden) for _ in range(n))
         self.catch = mlp(obs_dim, act_dim, cfg.hidden_catch)
         self.base = mlp(obs_dim + self.N_BASE, self.N_BASE, cfg.hidden_base)
         self.when = mlp(obs_dim, 1, (256, 128))
         self.register_buffer("threshold", torch.full((len(commands),), 0.5))
         # tricks whose network is a copy of an expert and is not trained: such outputs go far outside the range of actions
-        self.register_buffer("exact", torch.zeros(len(commands), dtype=torch.bool))
+        self.register_buffer("exact", torch.zeros(n, dtype=torch.bool))
         # `catch` was trained with an observation normalizer of its own: from ours to that one
         self.register_buffer("catch_scale", torch.ones(obs_dim))
         self.register_buffer("catch_shift", torch.zeros(obs_dim))
         nn.init.constant_(self.when[-1].bias, -4.0)
         self.linear = tuple(i for i, m in enumerate(self.tricks[0]) if isinstance(m, nn.Linear))
 
-    def with_logit(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Actions, and the logit of being in a catch."""
-        h = x.expand(len(self.commands), *x.shape)
+    def with_logit(self, x: torch.Tensor, raw: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Actions, and the logit of being in a catch. A two-part chaplin needs the raw observations, too, with its memory; without
+        them its actions are zero."""
+        h = x.expand(len(self.tricks), *x.shape)
         for i in self.linear:  # all networks at once
             w, b = torch.stack([m[i].weight for m in self.tricks]), torch.stack([m[i].bias for m in self.tricks])
             h = torch.baddbmm(b[:, None], h, w.transpose(1, 2))
@@ -156,10 +233,12 @@ class Mixture(nn.Module):
         logit = self.when(x)[:, 0]
         p = logit.sigmoid()[:, None]
         h = torch.where(self.exact[:, None, None], h.clamp(-1, 1), h)
+        if self.parts is not None:
+            h = torch.cat([h, torch.zeros_like(h[:1]) if raw is None else self.parts(raw)[None]])
         return (1 - p) * torch.einsum("bk,kbd->bd", on, h) + p * c, logit
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.with_logit(x)[0]
+    def forward(self, x: torch.Tensor, raw: torch.Tensor | None = None) -> torch.Tensor:
+        return self.with_logit(x, raw)[0]
 
 
 class ActorCritic(nn.Module):
@@ -187,6 +266,13 @@ class ActorCritic(nn.Module):
     @torch.no_grad()
     def act(self, obs: torch.Tensor, deterministic: bool = False) -> torch.Tensor:
         """Policy for deployment / data collection: raw observation in, action in [-1, 1] out."""
+        raw, obs = obs, obs[:, : len(self.obs_norm.mean)]  # what follows is memory that only a two-part chaplin has
+        if getattr(self.actor, "parts", None) is not None:
+            assert deterministic, "a two-part chaplin is not trained"
+            if raw.shape[1] == obs.shape[1]:
+                assert not (obs[:, TwoPartChaplin.N_ROW] > 0.5).any(), "a two-part chaplin needs its memory"
+                raw = None
+            return self.actor(self.obs_norm(obs), raw).clamp(-1, 1)
         d = self.dist(self.obs_norm(obs))
         return (d.mean if deterministic else d.sample()).clamp(-1, 1)
 

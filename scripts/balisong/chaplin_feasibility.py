@@ -54,6 +54,9 @@ PARAMS = {
 }
 NAMES = list(PARAMS)
 CAUSES = ("stalled", "V too open", "V closed", "blade left its handle", "slid along finger", "tilted", "finger left the corner")
+# the joints that the parameters mcp_fe, mcp_aa, pip and dip set; the first two also make the finger's circles
+JOINTS = {"index": ("index_MCP_FE", "index_MCP_AA", "index_PIP", "index_DIP"), "thumb": ("thumb_MCP_FE", "thumb_MCP_AA", "thumb_IP", "thumb_CMC_FE")}
+TILT = {"index": ("pitch_joint", "roll_joint"), "thumb": ("pitch_joint", "yaw_joint")}  # joints of the base that tilt the finger
 MIN_SPIN = 6.0  # rad/s; slower than this (averaged over about 0.2 s) is hanging, not a chaplin
 COMBOS = [(spin, side) for spin in (1, -1) for side in (1, -1)]  # orbit direction, which face of the knife is outward
 
@@ -69,6 +72,7 @@ class Args:
     seconds: float = 3.0
     test_seconds: float = 6.0
     friction: float | None = None  # sliding friction of every hand and knife geom; None keeps the models' values
+    finger: str = "index"  # or "thumb": the same trick round the thumb, the core of a thumb rollover
     finger_up: float | None = None  # degrees above horizontal of the fingertip; keeps it within 6 degrees of this
     hinge_friction: float | None = None  # N*m, dry friction of both handle pivots (model: 8e-4); 2 locks them
     device: str = "cuda:0"
@@ -95,11 +99,11 @@ class Chaplin:
         m = env.mj_model
         self.dev, self.N, self.dt = env.device, a.num_envs, env.cfg.control_dt
         self.act = {m.actuator(i).name.removeprefix("right_").removesuffix("_ctrl"): i for i in range(m.nu)}
-        self.dp = m.body("right_index_DP").id
+        self.dp = m.body(f"right_{a.finger}_DP").id
         p = env.cfg.knife
         self.p = p
         self.contact_pos = env.wp.to_torch(env.d.contact.pos)
-        index = [b for b in range(m.nbody) if "right_index" in m.body(b).name]
+        index = [b for b in range(m.nbody) if f"right_{a.finger}" in m.body(b).name]
         self.other_hand_geom = env.hand_geom & ~torch.as_tensor(np.isin(m.geom_bodyid, index), device=self.dev)
         if a.friction is not None:
             f = env.wp.to_torch(env.m.geom_friction)
@@ -173,21 +177,37 @@ class Chaplin:
         tgt = torch.zeros((N, env.mj_model.nu), device=dev)
         for f in ("middle", "ring", "pinky"):
             tgt[:, self.act[f"{f}_MCP_FE"]], tgt[:, self.act[f"{f}_PIP"]], tgt[:, self.act[f"{f}_DIP"]] = 1.5, 1.6, 0.8
-        # tucked as far behind the knife's plane as it goes without touching the hand
-        for j, v in (("CMC_FE", -0.17), ("CMC_AA", -0.34), ("MCP_FE", -0.5)):
-            tgt[:, self.act[f"thumb_{j}"]] = v
+        if self.a.finger == "index":  # thumb tucked as far behind the knife's plane as it goes without touching the hand
+            for j, v in (("CMC_FE", -0.17), ("CMC_AA", -0.34), ("MCP_FE", -0.5)):
+                tgt[:, self.act[f"thumb_{j}"]] = v
+        else:  # a fist, with the thumb away from it
+            tgt[:, self.act["index_MCP_FE"]], tgt[:, self.act["index_PIP"]], tgt[:, self.act["index_DIP"]] = 1.5, 1.6, 0.8
+            tgt[:, self.act["thumb_CMC_AA"]] = -0.3
         if "fingers" in x:  # another pose for the fingers that do not carry the knife (N, 28; the other columns are not used)
-            rest = [i for n, i in self.act.items() if i >= 6 and not n.startswith("index")]
+            rest = [i for n, i in self.act.items() if i >= 6 and not n.startswith(self.a.finger)]
             tgt[:, rest] = x["fingers"][:, rest]
-        for n, j in (("mcp_fe", "index_MCP_FE"), ("mcp_aa", "index_MCP_AA"), ("pip", "index_PIP"), ("dip", "index_DIP")):
+        for n, j in zip(("mcp_fe", "mcp_aa", "pip", "dip"), JOINTS[self.a.finger]):
             tgt[:, self.act[j]] = x[n]
         pitch = x["pitch0"]
-        if self.a.finger_up is not None:  # pitch and the flexion joints all raise the fingertip, and simply add up
+        if self.a.finger_up is not None and self.a.finger == "index":  # pitch and the flexion joints all raise the fingertip, and simply add up
             pitch = math.radians(self.a.finger_up) + pitch.clamp(-0.1, 0.1) - x["mcp_fe"] - x["pip"] - x["dip"]
         tgt[:, self.act["pitch_joint"]], tgt[:, self.act["roll_joint"]] = pitch, x["roll0"]
         tgt = torch.maximum(torch.minimum(tgt, env.act_hi), env.act_lo)
         q = torch.zeros((N, env.qpos.shape[1]), device=dev)
         q[:, env.act_qposadr] = tgt
+        if self.a.finger_up is not None and self.a.finger == "thumb":  # the thumb points sideways: turn the hand until it points up
+            i, up = self.act["yaw_joint"], math.sin(math.radians(self.a.finger_up)) + 0.2 * x["roll0"].clamp(-0.5, 0.5)
+            grid = torch.linspace(float(env.act_lo[i]), float(env.act_hi[i]), 33, device=dev)
+            off, turn = torch.full((N,), 9.0, device=dev), torch.zeros(N, device=dev)
+            q[:, env.kq + 2], q[:, env.kq + 3] = 5.0, 1.0
+            for v in grid:
+                q[:, env.act_qposadr[i]] = v
+                env.qpos[:], env.qvel[:] = q, 0
+                env._forward_position()
+                e = (self.finger()[1][:, 2] - up).abs()
+                off, turn = torch.where(e < off, e, off), torch.where(e < off, v, turn)
+            tgt[:, i] = turn
+            q[:, env.act_qposadr] = tgt
         # the hand starts on its circle; e1 (the blade) is at angle `ang`, the centre of mass half a V further on
         ang = U(math.pi)
         th = (x["v_angle"] + U(0.05)).clamp(1.0, 2.6)
@@ -281,16 +301,16 @@ class Chaplin:
                     a = phi + spin * x["phase"]
                     r = x["amp"] + x["k_omega"] * (x["omega_ref"] - omega * spin)
                     ds = s - x["s0"]
-                    c[:, self.act["pitch_joint"]] += x["k_pitch"] * ds
-                    c[:, self.act["roll_joint"]] += x["k_roll"] * ds
+                    c[:, self.act[TILT[self.a.finger][0]]] += x["k_pitch"] * ds
+                    c[:, self.act[TILT[self.a.finger][1]]] += x["k_roll"] * ds
                 else:
                     a = phi0 + spin * (x["omega_ref"] * t * self.dt + x["phase"])
                     r = x["amp"]
                 r = r.clamp(0, 0.06)
                 circle = (r * a.cos())[:, None] * self.b1 + (r * a.sin())[:, None] * self.b2
                 c[:, [self.act[f"{k}_joint"] for k in "xyz"]] = self.to_slides(circle)
-                c[:, self.act["index_MCP_FE"]] += x["amp_fe"] * (a + spin * x["phase_fe"]).cos()
-                c[:, self.act["index_MCP_AA"]] += x["amp_aa"] * (a + spin * x["phase_aa"]).cos()
+                c[:, self.act[JOINTS[self.a.finger][0]]] += x["amp_fe"] * (a + spin * x["phase_fe"]).cos()
+                c[:, self.act[JOINTS[self.a.finger][1]]] += x["amp_aa"] * (a + spin * x["phase_aa"]).cos()
             env.ctrl[:] = torch.maximum(torch.minimum(torch.nan_to_num(c), env.act_hi), env.act_lo)
             torch.cuda.synchronize(self.dev)
             env.wp.capture_launch(env._step_graph)
@@ -316,6 +336,7 @@ class Chaplin:
             other |= o & alive
             if record:
                 saved.append(torch.cat([env.qpos[:record], alive[:record, None].float()], -1).cpu())
+        self.up = torch.asin(self.finger()[1][:, 2].clamp(-1, 1))
         out = {"life": life, "turns": turns, "late": late, "alive": alive, "placed": placed, "edge": edge, "other": other, "cause": cause, "hinge_moved": moved}
         if record:
             out["qpos"] = torch.stack(saved).numpy()
@@ -390,7 +411,7 @@ def main(a: Args) -> None:
                              "edge_contact": r["edge"][i].float().mean().item(), "other_finger_contact": r["other"][i].float().mean().item(),
                              "ended_by": {k: round((r["cause"][i] == j).float().mean().item(), 2) for j, k in enumerate(CAUSES) if (r["cause"][i] == j).any()},
                              "hinge_moved_deg": math.degrees(r["hinge_moved"][i].median().item()),
-                             "fit_radius_mm": 1000 * sim.fit_radius[i].median().item()})
+                             "finger_up_deg": math.degrees(sim.up[i].median().item()), "fit_radius_mm": 1000 * sim.fit_radius[i].median().item()})
                 print(f"TEST tuned for {mode}, run as {m}: {json.dumps({k: round(v, 3) if isinstance(v, float) else v for k, v in rows[-1].items()})}", flush=True)
             results[f"{mode}/{m}"] = rows
         results[f"{mode}/mean"] = mu.tolist()

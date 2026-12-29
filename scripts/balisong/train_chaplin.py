@@ -35,7 +35,7 @@ import torch.nn as nn
 import tyro
 
 from metamotivo.envs.balisong.warp_env import OBS_DIM, quat_to_mat
-from scripts.balisong.chaplin_feasibility import CAUSES, COMBOS, MIN_SPIN, NAMES, Chaplin, wrap
+from scripts.balisong.chaplin_feasibility import CAUSES, COMBOS, JOINTS, MIN_SPIN, NAMES, TILT, Chaplin, wrap
 from scripts.balisong.chaplin_feasibility import Args as SimArgs
 from scripts.balisong.train_ppo import ActorCritic, PPOConfig
 
@@ -43,6 +43,8 @@ ACT = ["x_joint", "y_joint", "z_joint", "roll_joint", "pitch_joint", "yaw_joint"
 FINGERS = [f"{f}_{j}" for f in ("middle", "ring", "pinky") for j in ("MCP_FE", "MCP_AA", "PIP", "DIP")]
 FINGERS += [f"thumb_{j}" for j in ("CMC_FE", "CMC_AA", "MCP_FE", "MCP_AA", "IP")]  # "pinky_CMC" keeps its pose
 SCALE = [0.05, 0.05, 0.05, 0.4, 0.4, 0.2, 0.5, 0.35, 0.5, 0.5]  # m / rad per unit of action
+THUMB = [*ACT[:6], *JOINTS["thumb"]]  # the same round the thumb, which the base's yaw raises and lowers, not its roll
+THUMB_SCALE = [0.05, 0.05, 0.05, 0.2, 0.4, 0.4, 0.5, 0.35, 0.5, 0.5]
 N_FEAT = 11  # plus one per action
 FREE = 8e-4  # N*m, the knife model's own pivot friction
 
@@ -59,6 +61,7 @@ class Args:
     horizon: int = 24
     episode_steps: int = 300
     eval_steps: int = 600
+    finger: str = "index"  # or "thumb", with a controller that chaplin_feasibility.py --finger thumb has found
     finger_up: float = 30.0
     hinge_start: float = 2.0
     hinge_factor: float = 0.7
@@ -85,11 +88,11 @@ class Args:
 class ChaplinEnv:
     def __init__(self, a: Args):
         self.a = a
-        self.sim = Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, finger_up=a.finger_up, seed=a.seed))
+        self.sim = Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, finger=a.finger, finger_up=a.finger_up, seed=a.seed))
         self.env, self.dev, self.N, self.dt = self.sim.env, self.sim.dev, a.num_envs, self.sim.dt
         self.names = joint_names(a)
         self.ids = torch.tensor([self.sim.act[n] for n in self.names], device=self.dev)
-        self.scale = torch.tensor(SCALE + [0.5] * (len(self.names) - len(ACT)), device=self.dev)
+        self.scale = torch.tensor(THUMB_SCALE if a.finger == "thumb" else SCALE + [0.5] * (len(self.names) - len(ACT)), device=self.dev)
         self.gen = torch.Generator(device=self.dev).manual_seed(a.seed)
         self.grace = round(a.grace / self.dt) if a.entry else 0
         self.testing = False  # tests use their own bank only, without the training grips
@@ -234,12 +237,13 @@ class ChaplinEnv:
         x["amp_fe"], x["amp_aa"] = x["amp_fe"] * w, x["amp_aa"] * w
         c, act = self.tgt0 + (self.tgt - self.tgt0) * w[:, None], self.sim.act
         ds = (self.s - x["s0"]) * torch.where(self.grip > 1, w, 1.0)  # no tilting while the fingers let go
-        c[:, act["pitch_joint"]] += x["k_pitch"] * ds
-        c[:, act["roll_joint"]] += x["k_roll"] * ds
+        (pitch, roll), (fe, aa) = TILT[self.a.finger], JOINTS[self.a.finger][:2]
+        c[:, act[pitch]] += x["k_pitch"] * ds
+        c[:, act[roll]] += x["k_roll"] * ds
         circle = (r * a.cos())[:, None] * self.b1 + (r * a.sin())[:, None] * self.b2
         c[:, [act[f"{k}_joint"] for k in "xyz"]] = self.sim.to_slides(circle)
-        c[:, act["index_MCP_FE"]] += x["amp_fe"] * (a + self.spin * x["phase_fe"]).cos()
-        c[:, act["index_MCP_AA"]] += x["amp_aa"] * (a + self.spin * x["phase_aa"]).cos()
+        c[:, act[fe]] += x["amp_fe"] * (a + self.spin * x["phase_fe"]).cos()
+        c[:, act[aa]] += x["amp_aa"] * (a + self.spin * x["phase_aa"]).cos()
         return torch.maximum(torch.minimum(c, self.env.act_hi), self.env.act_lo)
 
     def step(self, action: torch.Tensor):
@@ -286,6 +290,9 @@ class ChaplinEnv:
 
 
 def joint_names(a: Args) -> list[str]:
+    if a.finger == "thumb":
+        assert not a.grips, "there are no grips to start a thumb spin from yet"
+        return THUMB
     return ACT + FINGERS if a.grips else ACT
 
 

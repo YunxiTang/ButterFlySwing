@@ -31,9 +31,10 @@ import torch
 import tyro
 
 from metamotivo.envs.balisong.tasks import DirectedClosing
-from metamotivo.envs.balisong.warp_env import N_HAND
+from metamotivo.envs.balisong.warp_env import ARM_LIMITS, N_HAND
 from scripts.balisong import train_pickup as tp
 from scripts.balisong.chain_experts import CappedExpert, Expert
+from scripts.balisong.chaplin_feasibility import NAMES
 from scripts.balisong.distill_commanded import COMMANDED_DIM, MEMORY_DIM, commanded_obs
 from scripts.balisong.train_ppo import ActorCritic, Mixture, PPOConfig
 from scripts.balisong.trick_sequences import OPENS, TRICKS, Score, TrickSequences, show
@@ -41,6 +42,7 @@ from scripts.balisong.trick_sequences import OPENS, TRICKS, Score, TrickSequence
 SIX = (*TRICKS, "chaplin")
 N_CHAPLIN = 1 + 2 + tp.N_V + 6
 SIX_DIM = COMMANDED_DIM + N_CHAPLIN
+N_OWN = N_HAND + 27  # after these: the memory of a train_ppo.TwoPartChaplin, which other policies do not look at
 SETTLED = 10  # steps of success after which a trick counts as finished
 
 
@@ -61,7 +63,10 @@ class ChaplinWorlds(tp.PickupEnv):
         """What the experts would do; call it once before every step."""
         self.asked = self.expert.act(self.obs(), True).clamp(-1, 1)
         c = self.expert_ctrl(self.asked)
-        return torch.where(self.mode[:, None], self.env.ctrl_to_action(c), self.pick.act(self.policy_obs(), True)).clamp(-1, 1)
+        way = self.pick.act(self.policy_obs(), True).clamp(-1, 1)
+        if self.way_share:
+            way = self.env.ctrl_to_action(self.pickup_ctrl(way))
+        return torch.where(self.mode[:, None], self.env.ctrl_to_action(c), way).clamp(-1, 1)
 
     @torch.no_grad()
     def six_obs(self) -> torch.Tensor:
@@ -69,8 +74,16 @@ class ChaplinWorlds(tp.PickupEnv):
         n = o.shape[1] - tp.N_V - 2
         o[:, -2].clamp_(max=1.5)  # time since the command, or since the finger is in the V
         f = torch.stack([self.phi.sin(), self.phi.cos(), 20 * self.s, self.omega / 20, self.elevation(), (self.far - self.net).clamp(0, 1)], -1)
-        f = torch.nan_to_num(f).clamp(-5, 5) * self.mode[:, None]
+        f = torch.cat([torch.nan_to_num(f).clamp(-5, 5), self.env.ctrl_to_action(self.tgt0), self.prev], -1) * self.mode[:, None]
         return torch.cat([o[:, :n], torch.zeros(self.N, COMMANDED_DIM - n, device=self.dev), torch.ones(self.N, 1, device=self.dev), o[:, n:], f], -1)
+
+
+    def drive(self, ac: ActorCritic) -> torch.Tensor:
+        """What the policy does; keeps the memory that a two-part chaplin has of itself."""
+        y, parts = ac.act(self.six_obs(), True), getattr(ac.actor, "parts", None)
+        if parts is not None:
+            self.asked = parts.last
+        return y
 
 
 class OwnGrips:
@@ -193,7 +206,17 @@ class ExitTeacher:
 
 
 def five_obs(seq: TrickSequences) -> torch.Tensor:
-    return torch.cat([commanded_obs(seq), torch.zeros(seq.N, N_CHAPLIN, device=seq.dev)], -1)
+    return torch.cat([commanded_obs(seq), torch.zeros(seq.N, N_CHAPLIN + N_OWN, device=seq.dev)], -1)
+
+
+TESTS = {  # of a policy, by name; each needs nothing from the others
+    "chaplin": lambda ac, seq, cha, out: {"chaplin": test_chaplin(lambda: cha.drive(ac), cha)},
+    "after": lambda ac, seq, cha, out: test_after(ac, seq, cha),
+    "five": lambda ac, seq, cha, out: test_five(ac, seq),
+    "wait": lambda ac, seq, cha, out: test_wait(ac, seq),
+    "exit": lambda ac, seq, cha, out: test_exit(ac, out, cha),
+    "exit_wait": lambda ac, seq, cha, out: test_exit(ac, out, cha, 200),
+}
 
 
 @dataclasses.dataclass
@@ -205,9 +228,14 @@ class Args:
     init: str | None = None  # continue from this six-trick checkpoint; in a mixture, those copied from a teacher are copied again
     hidden: tuple[int, ...] | None = None  # layer sizes, at least those of `init` or `five`; default: the same
     mixture: bool = False  # with --init: one network per trick and two for the catch, see train_ppo.Mixture
-    eval: str | None = None
+    copies: bool = True  # with --mixture: False trains all of its networks, instead of copying those that are all of a teacher
+    two_part: bool = False  # with --init: replace the chaplin's network by the two experts themselves, save that and stop
+    eval: str | None = None  # test this checkpoint, nothing else
+    parts: tuple[str, ...] = tuple(TESTS)  # with --eval: only these tests, so that several processes can share them
+    tests: bool = True  # False: no tests during the training or after it
     num_envs: int = 8192  # of each kind
     minutes: float = 40.0
+    iters: int = 0  # > 0: train for this many iterations instead, to compare networks of different speed
     horizon: int = 32
     buffer: int = 4_000_000  # of each kind
     updates: int = 48
@@ -227,6 +255,9 @@ class Args:
     catch_lead: float = 0.03
     base_weight: float = 1.0  # of the hand's base in the loss after a chaplin: small errors there make large accelerations
     chaplin_base_weight: float = 1.0  # the same for the chaplin and the way into it
+    way_weight: float = 1.0  # of the samples on the way onto the finger: a small part of all, and the base must be moved smoothly there
+    start_weight: float = 1.0  # of the samples in the first 0.5 s of the spin, in which it is won or lost
+    rest_share: float = 0.0  # > 0: this share of the chaplins starts from the closed knife at rest; default: as many as after a closing
     catch_weight: float = 1.0  # of the states during a catch in that loss: there are few of them, and small errors lose the knife
     exit_back: float = 0.3  # share of the later tricks after which the exit worlds go back to a spin
     eval_every: float = 8.0  # minutes
@@ -240,7 +271,7 @@ def test_chaplin(act, e: ChaplinWorlds, spin: int = 500) -> dict:
     everyone = torch.ones(e.N, dtype=torch.bool, device=e.dev)
     e.restart(everyone)  # (the experts' memory plays no part when the policy drives)
     alive, z = everyone.clone(), lambda: torch.zeros(e.N, device=e.dev)
-    life, before, during, dropped, over = z(), z(), z(), z(), z()
+    life, before, during, dropped, over, over_way, way = z(), z(), z(), z(), z(), z(), z()
     for _ in range(e.p.pickup_steps + spin):
         m = e.mode.clone()
         _, done, info = e.step(act())
@@ -250,6 +281,8 @@ def test_chaplin(act, e: ChaplinWorlds, spin: int = 500) -> dict:
         before += edge & alive & ~m
         during += edge & alive & m
         over += info["over"] & alive & m
+        over_way += info["over"] & alive & ~m
+        way += alive & ~m
         dropped += info["dropped"] & (life == 0)
     e.p.spin_steps = keep
     full = life >= spin - 1
@@ -257,6 +290,8 @@ def test_chaplin(act, e: ChaplinWorlds, spin: int = 500) -> dict:
     r = {k: v if isinstance(v, int) else round(100 * v.float().mean().item(), 1) for k, v in r.items()}
     r["turns_per_s"] = round((e.far[full].mean() / (spin / 100)).item(), 2) if full.any() else 0.0
     r["wrist_over_steps_spin"] = round(100 * (over[full].sum() / life[full].sum()).item(), 1) if full.any() else 0.0
+    r["wrist_over_steps_way_in"] = round(100 * (over_way[full].sum() / way[full].sum()).item(), 1) if full.any() else 0.0
+    r["way_in_s"] = round(way[full].mean().item() / 100, 2) if full.any() else 0.0
     r["edge_steps_way_in"] = round(before[full].mean().item(), 2) if full.any() else 0.0
     e.restart(everyone)
     return r
@@ -284,7 +319,7 @@ def test_after(ac: ActorCritic, seq: TrickSequences, cha: ChaplinWorlds) -> dict
     own.rows[len(TRICKS)] = [(seq.env.qpos[i].clone(), seq.env.qvel[i].clone(), seq.env.ctrl[i].clone())]
     for k, name in own.SOURCES.items():
         cha.rest = own.bank(k)
-        r[f"{name} -> chaplin"] = test_chaplin(lambda: ac.act(cha.six_obs(), True), cha)
+        r[f"{name} -> chaplin"] = test_chaplin(lambda: cha.drive(ac), cha)
     cha.rest = keep
     return r
 
@@ -325,7 +360,7 @@ def test_exit(ac: ActorCritic, seq: ExitWorlds, cha: ChaplinWorlds, hold: int = 
     cha.p.spin_steps, seq.back, seq.limit = spin, 0.0, 10**9
     cha.restart(everyone)
     for _ in range(400):
-        _, done, _ = cha.step(ac.act(cha.six_obs(), True))
+        _, done, _ = cha.step(cha.drive(ac))
         cha.restart(done)
         seq.add_spins(cha)
     lists = (("open", "close", "open"), ("open", "close_rev", "open_rev"), ("open", "rollover", "close"), ("open_rev", "rollover", "close_rev"),
@@ -414,7 +449,9 @@ def copy_teachers(ac: ActorCritic, five: ActorCritic, catch: ActorCritic) -> Non
         if name in EXACT:
             copy_net(net, five.actor)
         net.requires_grad_(name not in EXACT)
-    m.exact.copy_(torch.tensor([name in EXACT for name in SIX]))
+    m.exact.copy_(torch.tensor([name in EXACT for name in SIX[: len(m.tricks)]]))
+    if m.parts is not None:
+        m.parts.requires_grad_(False)
     copy_net(m.catch, catch.actor)
     n, own = len(catch.obs_norm.mean), torch.sqrt(catch.obs_norm.var + 1e-8)
     m.catch_scale[:n] = torch.sqrt(ac.obs_norm.var[:n] + 1e-8) / own
@@ -423,15 +460,44 @@ def copy_teachers(ac: ActorCritic, five: ActorCritic, catch: ActorCritic) -> Non
 
 
 @torch.no_grad()
-def to_mixture(ac: ActorCritic, src: ActorCritic, five: ActorCritic, catch: ActorCritic) -> None:
-    """Start a train_ppo.Mixture from the single network `src`, or from a teacher where one network is all of it."""
+def to_mixture(ac: ActorCritic, src: ActorCritic, five: ActorCritic, catch: ActorCritic, copies: bool = True) -> None:
+    """Start a train_ppo.Mixture from the single network `src`, or, with `copies`, from a teacher where one network is all of it."""
     m, at = ac.actor, list(ac.actor.commands)
     ac.obs_norm.load_state_dict(src.obs_norm.state_dict())
     m.threshold.copy_((0.5 - ac.obs_norm.mean[at]) / torch.sqrt(ac.obs_norm.var[at] + 1e-8))
     for net in m.tricks:
         copy_net(net, src.actor)
     copy_net(m.base, src.actor)
-    copy_teachers(ac, five, catch)
+    if copies:
+        copy_teachers(ac, five, catch)
+    else:
+        copy_net(m.catch, src.actor)
+
+
+@torch.no_grad()
+def two_part(src: ActorCritic, cfg: PPOConfig, cha: ChaplinWorlds) -> tuple[ActorCritic, PPOConfig]:
+    """The mixture `src` with its chaplin network replaced by the two experts behind `cha`, see train_ppo.TwoPartChaplin."""
+    sizes = lambda net: tuple(m.out_features for m in net if isinstance(m, torch.nn.Linear))[:-1]  # noqa: E731
+    cfg = dataclasses.replace(cfg, chaplin_parts=sizes(cha.pick.actor))
+    ac = ActorCritic(SIX_DIM, N_HAND, cfg).to(cha.dev)
+    own, k = ac.state_dict(), len(ac.actor.tricks)
+    for name, v in src.state_dict().items():
+        if name in own:
+            own[name].copy_(v[:k] if name == "actor.exact" else v)
+    p, x, act = ac.actor.parts, dict(zip(NAMES, cha.hang_bank[5][0])), cha.sim.act
+    for net, norm, e in ((p.way, p.way_norm, cha.pick), (p.spin, p.spin_norm, cha.expert)):
+        assert sizes(net) == sizes(e.actor)
+        net.load_state_dict(e.actor.state_dict())
+        norm.load_state_dict(e.obs_norm.state_dict())
+    assert cha.way_share == cha.arm_share > 0 and [act[f"{k}_joint"] for k in "xyz"] == [0, 1, 2]
+    p.ids.copy_(cha.ids), p.scale.copy_(cha.scale), p.tgt.copy_(cha.hang_bank[2][0]), p.b1.copy_(cha.hang_bank[3][0]), p.b2.copy_(cha.hang_bank[4][0])
+    names = ("amp", "k_omega", "omega_ref", "phase", "s0", "k_pitch", "k_roll", "amp_fe", "phase_fe", "amp_aa", "phase_aa")
+    p.param[: len(names)] = torch.stack([x[k] for k in names])
+    p.sign.copy_(cha.hang_bank[6][0]), p.lo.copy_(cha.env.act_lo), p.hi.copy_(cha.env.act_hi), p.lag.copy_(cha.env.base_lag)
+    p.joints.copy_(torch.tensor([act[k] for k in ("roll_joint", "pitch_joint", "index_MCP_FE", "index_MCP_AA")]))
+    p.limits.copy_(torch.tensor([*(v * cha.arm_share for v in ARM_LIMITS), cha.arm_lead]))
+    p.times.copy_(torch.tensor([cha.dt, cha.a.release]))
+    return ac, cfg
 
 
 def load_policy(path: str, dev) -> ActorCritic:
@@ -463,20 +529,36 @@ def main(a: Args) -> None:
     if (a.mixture or mixed) and not a.eval:
         assert a.five == a.exit_five, "one network per trick needs one teacher per trick"
         catch_net = Expert(a.catch, dev).ac
-        if mixed:  # the teachers may be newer than those that it was made with
+        if mixed and a.copies:  # the teachers may be newer than those that it was made with
             copy_teachers(ac, five, catch_net)
-        else:
+        elif not mixed:
             ck = torch.load(a.catch, map_location="cpu", weights_only=False)
-            small, cfg = ac, dataclasses.replace(cfg, hidden_catch=tuple(ck["ppo"]["hidden"]), hidden_base=cfg.hidden)
+            small, cfg = ac, dataclasses.replace(cfg, hidden_catch=tuple(ck["ppo"]["hidden"]) if a.copies else cfg.hidden, hidden_base=cfg.hidden)
             ac = ActorCritic(SIX_DIM, N_HAND, cfg).to(dev)
-            to_mixture(ac, small, five, catch_net)
+            to_mixture(ac, small, five, catch_net, a.copies)
+    if a.two_part:
+        ac, cfg = two_part(ac, cfg, cha)
+        gap = 0.0
+        for _ in range(400):  # the same as the experts?
+            y = cha.label()
+            asked = cha.asked
+            gap = max(gap, (cha.drive(ac) - y).abs().max().item(), (cha.asked - asked)[cha.mode].abs().max().item() if cha.mode.any() else 0.0)
+            _, done, _ = cha.step(y)
+            cha.restart(done)
+        out = Path(a.run_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(cfg), "task": "six", "tricks": SIX, "obs_dim": SIX_DIM}, out / "latest.pt")
+        print(f"largest difference from the experts' actions: {gap:.5f}; {sum(p.numel() for p in ac.actor.parameters())} weights")
+        return
     out_seq = ExitWorlds(a.num_envs, dev, a.seed + (2000 if a.eval else 1), a.exit_back) if a.exits else None
     if a.eval:
-        r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq), **test_wait(ac, seq)}
-        if out_seq:
-            r |= test_exit(ac, out_seq, cha) | test_exit(ac, out_seq, cha, 200)
+        r = {}
+        for k in a.parts:
+            if out_seq or "exit" not in k:
+                r |= TESTS[k](ac, seq, cha, out_seq)
         show(r)
-        Path(a.eval).with_suffix(".eval.json").write_text(json.dumps(r, indent=1))
+        name = ".eval.json" if len(a.parts) == len(TESTS) else f".eval_{'_'.join(a.parts)}.json"
+        Path(a.eval).with_suffix(name).write_text(json.dumps(r, indent=1))
         return
     out = Path(a.run_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -488,6 +570,7 @@ def main(a: Args) -> None:
     X, Y = torch.zeros((kinds, size, SIX_DIM), device=dev), torch.zeros((kinds, size, N_HAND), device=dev)
     catching = torch.ones(size, device=dev)  # weight of each sample of the third kind
     in_catch = torch.zeros(size, device=dev)  # whether it is of a catch
+    on_way = torch.ones(size, device=dev)  # weight of each sample of the second kind
     own, recorded = OwnGrips(seq), cha.rest
     head = filled = it = 0
     noisy = (torch.arange(a.num_envs, device=dev) % 2 == 0).float()[:, None]
@@ -522,22 +605,27 @@ def main(a: Args) -> None:
             out_seq.restart(torch.ones(seq.N, dtype=torch.bool, device=dev))
             out_teacher.restart()
 
+    fixed = getattr(ac.actor, "parts", None) is not None  # the chaplin's networks are the experts: what follows is learned, the chaplin is not
     training(True)
     t0 = last_eval = time.time()
-    while (el := (time.time() - t0) / 60) < a.minutes:
-        frac = el / a.minutes
+    while True:
+        el = (time.time() - t0) / 60
+        frac = it / a.iters if a.iters else el / a.minutes
+        if frac >= 1:
+            break
         for g in opt.param_groups:
             g["lr"] = a.lr_end + 0.5 * (a.lr - a.lr_end) * (1 + math.cos(math.pi * frac))
         p_teacher = max(0.0, 1 - frac / a.teacher_share)
         with torch.no_grad():
             by_teacher = torch.rand(a.num_envs, 1, device=dev) < p_teacher
             for _ in range(a.horizon):
-                x5, y5 = five_obs(seq), teacher.act()
-                x6, y6 = cha.six_obs(), cha.label()
+                x5, y5 = five_obs(seq)[:, :SIX_DIM], teacher.act()
+                x6, y6 = cha.six_obs()[:, :SIX_DIM], cha.label()
                 X[0, head : head + a.num_envs], Y[0, head : head + a.num_envs] = x5, y5
                 X[1, head : head + a.num_envs], Y[1, head : head + a.num_envs] = x6, y6
+                on_way[head : head + a.num_envs] = torch.where(cha.mode, torch.where(cha.age < 50, a.start_weight, 1.0), a.way_weight)
                 if a.exits:
-                    x7, y7 = five_obs(out_seq), out_teacher.act()
+                    x7, y7 = five_obs(out_seq)[:, :SIX_DIM], out_teacher.act()
                     X[2, head : head + a.num_envs], Y[2, head : head + a.num_envs] = x7, y7
                     in_catch[head : head + a.num_envs] = out_seq.any_way.float()
                     catching[head : head + a.num_envs] = 1 + (a.catch_weight - 1) * out_seq.any_way
@@ -556,7 +644,7 @@ def main(a: Args) -> None:
                 if o["new"].any():
                     seq.switch_after = torch.where(o["new"], draw_hold(), seq.switch_after)
                     seq.cmd = torch.where(o["success"] & (torch.rand(a.num_envs, device=dev) < a.p_again), o["cmd"], seq.cmd)
-                _, done, info = cha.step(torch.where(by_teacher, y6, ac.act(x6, True)) + a.noise * noisy * torch.randn_like(y6))
+                _, done, info = cha.step((y6 if fixed else torch.where(by_teacher, y6, ac.act(x6, True))) + a.noise * noisy * torch.randn_like(y6))
                 stats += torch.stack([(k & done).sum() for k in (done, info["won"], info["lost"], info["dropped"])])
                 cha.restart(done)
         for _ in range(a.updates):
@@ -570,8 +658,8 @@ def main(a: Args) -> None:
                     when = when + torch.nn.functional.binary_cross_entropy_with_logits(logit, is_catch)
                 else:
                     y = ac.actor(x)
-                e.append((y - Y[k][i[k]]).pow(2) @ weight[k] / N_HAND)
-            e = torch.stack([(x * catching[i[2]]).mean() if k == 2 else x.mean() for k, x in enumerate(e)])
+                e.append(torch.zeros_like(y[:, 0]) if fixed and k == 1 else (y - Y[k][i[k]]).pow(2) @ weight[k] / N_HAND)
+            e = torch.stack([(x * (catching[i[2]] if k == 2 else on_way[i[1]] if k == 1 else 1.0)).mean() for k, x in enumerate(e)])
             opt.zero_grad(set_to_none=True)
             (e.mean() + 0.01 * when).backward()
             torch.nn.utils.clip_grad_norm_(ac.actor.parameters(), 1.0)
@@ -582,6 +670,10 @@ def main(a: Args) -> None:
             b = [x for w in ([own, out_own] if a.exits else [own]) for k in w.SOURCES if (x := w.bank(k)) is not None]
             j = torch.randint(0, len(recorded["qpos"]), (sum(len(x["qpos"]) for x in b),), device=dev)
             cha.rest = {k: torch.cat([recorded[k][j], *(x[k] for x in b)]) for k in recorded}
+            still = own.bank(len(TRICKS))
+            if a.rest_share and still is not None:
+                j = torch.randint(0, len(still["qpos"]), (int(len(cha.rest["qpos"]) * a.rest_share / (1 - a.rest_share)),), device=dev)
+                cha.rest = {k: torch.cat([v, still[k][j]]) for k, v in cha.rest.items()}
             if a.exits:
                 out_seq.use_spins()
         if it % 20 == 0:
@@ -593,10 +685,14 @@ def main(a: Args) -> None:
             out_stats.zero_()
             loss_sum.zero_()
             stats.zero_()
-        if time.time() - last_eval > 60 * a.eval_every or (time.time() - t0) / 60 >= a.minutes:
+        last = it >= a.iters if a.iters else (time.time() - t0) / 60 >= a.minutes
+        if time.time() - last_eval > 60 * a.eval_every or last:
             torch.save({"model": ac.state_dict(), "ppo": dataclasses.asdict(cfg), "task": "six", "tricks": SIX, "obs_dim": SIX_DIM}, out / "latest.pt")
+            last_eval = time.time()
+            if not a.tests:
+                continue
             training(False)
-            r = {"chaplin": test_chaplin(lambda: ac.act(cha.six_obs(), True), cha), **test_after(ac, seq, cha), **test_five(ac, seq), **test_wait(ac, seq)}
+            r = {"chaplin": test_chaplin(lambda: cha.drive(ac), cha), **test_after(ac, seq, cha), **test_five(ac, seq), **test_wait(ac, seq)}
             if a.exits:
                 r |= test_exit(ac, out_seq, cha)
             training(True)
@@ -604,7 +700,8 @@ def main(a: Args) -> None:
             print(f"== the policy alone after {el:.0f} min")
             show({k: v for k, v in r.items() if "chaplin" in k or k == "all" or "kept_1s" in v})
             last_eval = time.time()
-    show(r)
+    if a.tests:
+        show(r)
     print("done", flush=True)
 
 
