@@ -67,7 +67,7 @@ In summary, we contribute
 \item one mixture-of-experts policy that performs six dynamic tricks with an articulated object in any order that the state of the knife allows, and completes 99.6\pct{} of random lists of six to ten tricks (\cref{sec:policy,sec:six});
 \item a recipe for training its experts on each other's handovers, a controlled comparison of what this practice must contain, and measurements of how it changes both the grips that a trick leaves and those from which the next one works (\cref{sec:practice});
 \item a comparison of single networks with several mixtures, on recorded states and after equal training in simulation, in which a wider network closes only part of the gap (\cref{sec:structure});
-\item evidence that the same lesson holds for a zero-shot agent trained on offline data, and for a learned world model (\cref{sec:elsewhere}).
+\item evidence that the same lesson holds for a zero-shot agent trained on offline data, and a new handover that still fails without such practice (\cref{sec:elsewhere,app:thumb}).
 \end{itemize}
 
 All results are in simulation. Apart from the comparison of practice in \cref{sec:practice}, they use one training seed per configuration.
@@ -414,7 +414,7 @@ Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 \\
 
 \textbf{A zero-shot agent.} Handovers can also be put into offline data. We let the opening and the closing expert take turns while recording, and train TD-JEPA~\citep{bagatella2025td}, a zero-shot method~\citep{touati2021fb,touati2023zeroshot}, on the result without any reward. Given only a reward for the speed of the handles, the agent then flips the knife open and closed at least twice in 94.8\pct{} of episodes, a trick that no expert in the data was trained for. An expert trained on flipping directly reaches 4.4\pct{}, from other start states (\cref{app:zeroshot}).
 
-\textbf{A world model.} A learned model predicts the knife with a median error of 3.8\,mm over 16 steps on expert data. Yet a policy trained through this model~\citep{supermimic2026} drops the knife in 94.2\pct{} of episodes. In the states that this policy itself reaches, this error is 29\,mm, and it foresees only 3\pct{} of the drops (\cref{app:wmfail}). Like an expert, the model is good where it was trained and is then used elsewhere.
+\textbf{A trick not yet chained.} An expert that spins the knife on the \emph{thumb} succeeds in 97.3\pct{} of trials that start with the knife spinning there. When a scripted motion passes the knife over from the index finger, the same expert keeps it in none (\cref{app:thumb}).
 
 \section{Limitations}
 
@@ -662,6 +662,34 @@ Keeping the chaplin expert fixed failed: after 40 minutes of training, no closed
 \label{fig:curve}
 \end{figure}
 
+\section{Two More Spins, and a Handover That Still Fails}
+\label{app:thumb}
+
+\textbf{Spins.} With the method of the first chaplin expert (\cref{app:pickup}), we trained two more spins for 30 minutes each: one on the thumb, and one on the index finger in the other direction and with the other face of the knife outward. In 97.3\pct{} and 98.7\pct{} of 8192 trials, the knife is still on the finger after 6\,s, has turned at least once per second in the second half, and has not touched the hand with its edge. It turns 4.3 and 4.5 times per second in the median. Every trial starts with the knife already spinning on the finger. The motion was not capped, and the linear acceleration of the base exceeds our limit for an arm in 99\pct{} and 87\pct{} of time steps. Neither spin is part of the six-trick policy.
+
+\textbf{From the index finger to the thumb.} To chain the thumb spin after a chaplin, the thumb has to take the knife over while it turns. We searched for a scripted motion through two hand poses that does this. With the one that did best on new spins, the thumb alone holds the knife for at least 0.3\,s in 49\pct{} of 2048 trials, and in 41\pct{} the knife is also still turning and its edge has not touched the hand. We then let the thumb expert take over, at four moments and with twelve ways of blending into its motion. It never keeps the knife, and typically loses it after 0.15\,s. The knife arrives at about 1.9 turns per second, less than half of the speed that the expert was trained on, and in a hand pose that it has not seen.
+
+\textbf{Practising slower starts.} We trained the expert for another 30 minutes, starting it from ever slower spins. \Cref{tab:slow} shows the effect: at 40\pct{} of the usual speed, success rises from 10.4 to 87.4\pct{}. At full speed it falls from 96.5 to 89.9\pct{}, and a knife that hangs still is always lost.
+
+\begin{table}[h]
+\caption{Success (\%) of the thumb spin by the speed of the knife at the start, relative to the usual one (2048 trials each, one seed).}
+\label{tab:slow}
+\vskip 0.1in
+\centering
+\begin{small}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Speed at the start & 0 & 25\pct{} & 40\pct{} & 70\pct{} & 100\pct{} \\
+\midrule
+Trained at the usual speed & 0 & 0.2 & 10.4 & 79.4 & \textbf{96.5} \\
+Practised slower starts, too & 0 & \textbf{67.2} & \textbf{87.4} & \textbf{97.8} & 89.9 \\
+\bottomrule
+\end{tabular}
+\end{small}
+\end{table}
+
+\textbf{What is still missing.} We repeated the search with the expert from the end of this training taking over in every trial, so that a pass was scored by what the expert could do with it. In the two best passes, the thumb takes the knife in 90\pct{} of 2048 trials, and the knife typically stays on it for about 0.75\,s instead of 0.15\,s. Still, no trial ends with the knife spinning after 3\,s. The knife speeds up at first, but within 0.3\,s of the takeover it typically hangs almost still, which is the one start in \cref{tab:slow} that the expert cannot continue from. The score is partly to blame, as it also rewarded a knife that only stays on the thumb. The pickup of the chaplin failed in a similar way as long as its spin expert was kept fixed, and worked once both sides were trained together (\cref{app:pickup}). We have not trained the pass and the thumb spin together.
+
 \section{Architecture of the Commanded Policy}
 \label{app:arch}
 
@@ -892,74 +920,5 @@ Task & Start & C3 & C4 & C6 \\
 \caption{Zero-shot opening from the hand (top, 1.3\,s) and closing (bottom, 1.3\,s) by the same agent as in \cref{fig:strips}. Each clip was selected from 256 rollouts for success and little blade contact.}
 \label{fig:openclose}
 \end{figure}
-
-\section{Why Training Through a World Model Fails}
-\label{app:wmfail}
-
-Policies can be trained by backpropagating through learned latent dynamics~\citep{hafner2020dreamer} or a differentiable simulator~\citep{xu2022shac}. SuperMimic~\citep{supermimic2026} applies the idea to motion tracking~\citep{peng2018deepmimic} on a humanoid. Errors of a model in states that the policy visits, but its data does not, are a known limit of such methods~\citep{janner2019mbpo}.
-
-SuperMimic-style training~\citep{supermimic2026} needs a differentiable model that stays accurate for 16 to 32 steps. We test this requirement on the balisong. The simulator itself is sensitive: replaying recorded actions from their exact start states gives a median knife-position error of 27\,mm after 0.8\,s, and 86 to 89\pct{} of replays end in a drop (\cref{app:wm}). Feedback is essential.
-
-\textbf{The model is accurate on expert data.} We train a residual network to predict the change in a 75-dimensional state with a 16-step rollout loss. On held-out windows in which a hinge exceeds 10\,rad/s, the median error after 16 steps is 3.8\,mm in knife position and $4.1^\circ$ in hinge angle, about a tenth or less of the error of assuming that nothing moves.
-
-\textbf{The policy still fails.} We clone a policy that tracks recorded flips and then train it by backpropagation through 16-step model rollouts. In the model, it tracks the knife to 2.2\,mm. In the simulator, it drops the knife in 94.2\pct{} of episodes and does no better than cloning (\cref{tab:bptt}). We identify two causes.
-
-\begin{table}[h]
-\caption{Tracking 291 held-out flip references of 4\,s in the simulator. The references contain 5.4 half-flips on average.}
-\label{tab:bptt}
-\vskip 0.1in
-\centering
-\begin{small}
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{lcccc}
-\toprule
-Policy & Half- & Success & Dropped & Position \\
- & flips & (\%) & (\%) & error (mm) \\
-\midrule
-Open-loop replay & 0.77 & 0.0 & 88.7 & 28.2 \\
-Behaviour cloning & 0.42 & 0.0 & 91.8 & 37.0 \\
-World-model training & 0.24 & 0.0 & 94.2 & 49.8 \\
-With model refitting & 0.69 & 0.3 & 91.8 & 41.9 \\
-\bottomrule
-\end{tabular}
-\end{small}
-\end{table}
-
-First, the model is not accurate where the policy goes. On the policy's own simulator rollouts, the median error after 16 steps is 29.0\,mm in position and $35.9^\circ$ in hinge angle. For the 32 steps before each of 273 drops, the knife ends more than 15\,cm from the palm in 91\pct{} of cases, but in only 3\pct{} of the model's predictions. The policy therefore receives no signal that it is about to drop the knife.
-
-Second, the cloned policy hardly uses the knife state. Perturbing the hand joints by 0.01\,rad changes its action by a mean square of 0.44, close to the 0.53 variance of the actions themselves; perturbing the knife position by 2\,mm changes it by about $10^{-4}$. The future hand poses in the reference appear to reveal the recorded action, so cloning amounts to replay. Training through the model makes the policy respond to the knife, but only weakly.
-
-\textbf{Refitting helps the model, not the policy.} A second experiment repeats twelve rounds of simulator rollouts, model refitting on them, and policy training. The share of drops that the model foresees from 16 steps ahead rises from 3\pct{} to 57\pct{}. The policy improves from 0.30 to 0.69 half-flips but stays below open-loop replay and succeeds in one of 291 episodes.
-
-\section{Predictability of the Knife}
-\label{app:wm}
-
-\textbf{Simulator.} We replayed the recorded actions of 64 chained episodes from their exact start states. The median knife-position error was about $10^{-4}$\,mm after 0.1\,s, 2.5\,mm after 0.4\,s and 27\,mm after 0.8\,s. Two identical replays also differed from each other, by a median of 3.9\,mm after 0.4\,s, so the parallel simulator is not exactly repeatable. Tiny numerical differences are thus amplified by contact.
-
-\textbf{World model.} The network has four residual blocks of width 1024. Its state consists of the hand joints, the knife pose and velocities, and the hinge angles and velocities. It is trained on C6 and tested on 8192 windows from held-out episodes, using the recorded actions. \Cref{tab:wm} reports the 36\pct{} of windows in which a hinge exceeds 10\,rad/s. The error grows little between 16 and 32 steps, but the tail is heavy.
-
-\begin{table}[h]
-\caption{World-model error on fast-hinge windows, median (90th percentile).}
-\label{tab:wm}
-\vskip 0.1in
-\centering
-\begin{small}
-\begin{tabular}{lccc}
-\toprule
-Horizon & Position (mm) & Rotation ($^\circ$) & Hinge ($^\circ$) \\
-\midrule
-1 step & 1.1 (2.5) & 1.8 (4.3) & 0.6 (1.8) \\
-8 steps & 3.3 (8.5) & 5.0 (17.2) & 3.2 (10.6) \\
-16 steps & 3.8 (10.2) & 6.0 (23.4) & 4.1 (15.8) \\
-32 steps & 4.2 (11.2) & 6.6 (27.2) & 4.3 (19.9) \\
-\midrule
-No motion, 16 & 35.9 (71.5) & 67.7 (135.6) & 67.3 (152.8) \\
-\bottomrule
-\end{tabular}
-\end{small}
-\end{table}
-
-\textbf{Policy training.} The policy observes the current state and the reference state 1, 2, 4, 8 and 16 steps ahead. It is first behaviour-cloned and then trained for 30{,}000 updates by backpropagation through model rollouts that start from recorded states, with a tracking loss and a small cloning term. Unlike SuperMimic, we use no critic, and in the first experiment we do not refit the model on the policy's own data. In the model, the trained policy tracks the hinges to $1.8^\circ$. An episode succeeds if it completes at least two half-flips without a drop. Perturbing the hinges by 0.05\,rad changes the cloned policy's action by a mean square of about $10^{-4}$, like the perturbation of the knife position. After 20{,}000 updates through the model, the two perturbations change it by 0.012 (position) and 0.028 (hinges). The second experiment starts from a policy cloned with input noise, and before each refit we test the model on the new rollouts.
-
 
 \end{document}
