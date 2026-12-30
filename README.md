@@ -97,6 +97,30 @@ The agent infers each trick from its reward function. Its training data does not
 
 The catch in the GIF is a rare good one: most knives in this test are already partly open, and few catches of a closed knife succeed.
 
+### What makes the tricks chain
+
+**Practice on handovers.** The same five-trick policy, which had only imitated the experts, was trained further in three ways, with 131 million steps each:
+
+| Practice | One trick from its usual start | Ten tricks in a row |
+|---|---|---|
+| None (imitation only) | 87.6% | 5.6% |
+| Single tricks from their usual starts | 99.7% | 0.5% |
+| Single tricks, also from the grips that other tricks leave | 99.7% | 79.9% |
+| Whole sequences | 99.1% | **96.4%** |
+
+The three rows with practice are means over three training seeds.
+
+**Separate networks.** Four versions of the six-trick policy were trained equally long, with the same teachers:
+
+| Structure | Weights | Chaplin from rest | Lists of 9–12 tricks with two chaplins |
+|---|---|---|---|
+| Single network | 0.8 M | 62.6% | 62–66% |
+| Wider single network | 2.9 M | 80.3% | 83–90% |
+| Mixture, partly copied from the teachers | 5.9 M | **92.8%** | 92–93% |
+| Mixture, all networks trained | 6.5 M | 89.5% | **93–95%** |
+
+This comparison has one training seed, and the mixtures are larger than the single networks, so part of their lead may come from size. The included policy learned from an earlier version of the chaplin teacher and is not one of these four. The details are in the [paper draft](paper/handover.pdf).
+
 ### New spins (in progress)
 
 | ![Thumb chaplin](media/tricks/thumb_spin.gif) | ![Reverse chaplin](media/tricks/chaplin_rev.gif) |
@@ -127,7 +151,7 @@ Each is a new expert, tested in 8,192 runs. They start with the knife already sp
 | Reverse flips | ☒ | ☒ | 99.2% |
 | Thumb chaplin | ☒ | ☐ | 97.3%, from a knife already spinning on the thumb |
 | Reverse chaplin | ☒ | ☐ | 98.7%, from a knife already spinning on the finger |
-| Index-to-thumb pass | ☐ | ☐ | from the chaplin to the thumb chaplin |
+| Index-to-thumb pass | ☐ | ☐ | from the chaplin to the thumb chaplin; in tests the thumb takes the knife in 90% of tries, but the spin then stops |
 | Onto the thumb and off it again | ☐ | ☐ | start the thumb chaplin from the hand, and catch the knife afterwards |
 | Thumb rollover | ☐ | ☐ | a first attempt did not work |
 | Behind the 8 ball | ☐ | ☐ | chaplin, thumb chaplin, thumb rollover and catch in one go |
@@ -314,7 +338,7 @@ All the included results come from runs that continued earlier ones, and we did 
 - **Blade contact.** It is penalised but still happens. The edge or tip touches the hand in 4–5% of catches out of the chaplin; in the first five tricks, the blade does so in 0.1% of steps.
 - **Mid-air catches.** Catching a thrown knife is unreliable.
 - **Closing after a catch.** A close right after the catch out of the chaplin gets stuck in about 1% of runs.
-- **Seeds.** Results come from one training seed per configuration.
+- **Seeds.** Results come from one training seed per configuration, except for the comparison of practice, which has three.
 
 ## Citation
 
