@@ -112,14 +112,14 @@ The three rows with practice are means over three training seeds.
 
 **Separate networks.** Four versions of the six-trick policy were trained equally long, with the same teachers:
 
-| Structure | Weights | Chaplin from rest | Lists of 9–12 tricks with two chaplins |
-|---|---|---|---|
-| Single network | 0.8 M | 62.6% | 62–66% |
-| Wider single network | 2.9 M | 80.3% | 83–90% |
-| Mixture, partly copied from the teachers | 5.9 M | **92.8%** | 92–93% |
-| Mixture, all networks trained | 6.5 M | 89.5% | **93–95%** |
+| Structure | Weights | Seeds | Chaplin from rest | Lists of 9–12 tricks with two chaplins: average (range) |
+|---|---|---|---|---|
+| Single network | 0.8 M | 1 | 62.6% | 64% (62–66%) |
+| Wider single network | 2.9 M | 1 | 80.3% | 87% (83–90%) |
+| Mixture, partly copied from the teachers | 5.9 M | 3 | **92.1%** | 91% (87–93%) |
+| Mixture, all networks trained | 6.5 M | 1 | 89.5% | **94%** (93–95%) |
 
-This comparison has one training seed, and the mixtures are larger than the single networks, so part of their lead may come from size. The included policy learned from an earlier version of the chaplin teacher and is not one of these four. The details are in the [paper draft](paper/handover.pdf).
+Ranges cover the six lists and all seeds. Only the first mixture has three seeds, and the mixtures are larger than the single networks, so part of their lead may come from size. The included policy learned from an earlier version of the chaplin teacher and is not one of these four. The details are in the [paper draft](paper/handover.pdf).
 
 ### New spins (in progress)
 
@@ -338,7 +338,7 @@ All the included results come from runs that continued earlier ones, and we did 
 - **Blade contact.** It is penalised but still happens. The edge or tip touches the hand in 4–5% of catches out of the chaplin; in the first five tricks, the blade does so in 0.1% of steps.
 - **Mid-air catches.** Catching a thrown knife is unreliable.
 - **Closing after a catch.** A close right after the catch out of the chaplin gets stuck in about 1% of runs.
-- **Seeds.** Results come from one training seed per configuration, except for the comparison of practice, which has three.
+- **Seeds.** Results come from one training seed per configuration, except for the comparison of practice and one of the mixtures in the comparison of structures, which have three.
 
 ## Citation
 
