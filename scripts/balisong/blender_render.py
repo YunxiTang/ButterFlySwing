@@ -56,6 +56,7 @@ def parse() -> argparse.Namespace:
     p.add_argument("--plain", action="store_true", help="no vignette and film grain (grain makes GIFs 3x larger)")
     p.add_argument("--captions", action="store_true", help="show the commanded trick (export_six.py jsons)")
     p.add_argument("--frames", type=int, nargs=2, help="only these video frames, as PNGs")
+    p.add_argument("--stills", type=int, nargs="+", help="only these control steps, as PNGs <out>_<step>.png (for figures)")
     p.add_argument("--preview", action="store_true")
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     return p.parse_args(argv)
@@ -604,6 +605,13 @@ def main() -> None:
         for k, fr in enumerate(np.linspace(sc.frame_start, sc.frame_end, 4).astype(int)):
             sc.frame_set(int(fr))
             r.filepath = str(out.with_suffix("")) + f"_preview{k}.png"
+            bpy.ops.render.render(write_still=True)
+        return
+    if a.stills:
+        for t in a.stills:
+            f = 1 + t * step
+            sc.frame_set(int(f), subframe=f - int(f))
+            r.filepath = str(out.with_suffix("")) + f"_{t:04d}.png"
             bpy.ops.render.render(write_still=True)
         return
     frames = out.parent / f"{out.stem}_frames"
