@@ -47,9 +47,9 @@ class Args:
 
 
 class Pass:
-    def __init__(self, a: Args):
+    def __init__(self, a: Args, sim: Chaplin | None = None):
         self.a = a
-        self.sim = Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, seed=a.seed, device=a.device))
+        self.sim = sim or Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, seed=a.seed, device=a.device))
         env = self.env = self.sim.env
         m = env.mj_model
         self.dev, self.N, self.dt = env.device, a.num_envs, env.cfg.control_dt
@@ -169,7 +169,7 @@ class Pass:
         return lo, hi
 
     @torch.no_grad()
-    def rollout(self, X: torch.Tensor, bank: dict, seed: int, record: int = 0) -> dict:
+    def rollout(self, X: torch.Tensor, bank: dict, seed: int, record: int = 0, watch=None) -> dict:
         env, N = self.env, self.N
         gen = torch.Generator(device=self.dev).manual_seed(seed)
         want = wrap(X[:, 0] + 0.15 * (2 * torch.rand(N, device=self.dev, generator=gen) - 1))
@@ -209,12 +209,14 @@ class Pass:
             near = torch.where(lost, near, torch.minimum(near, off))
             both |= on_i & on_t & ~lost
             alone = on_t & ~on_i & ~hit["index"] & ~lost
+            edge |= cut & ~lost
+            if watch is not None:  # sees the state after each step, and where the thumb alone carries the knife
+                watch(t, alone, on_t & ~lost, edge)
             held = torch.where(alone, held + self.dt, torch.zeros_like(held))
             better = held > best
             first = torch.where(better & (first < 0), t, first)
             best = torch.where(better, held, best)
             spin = torch.where(alone, 0.9 * spin + 0.1 * w, spin)
-            edge |= cut & ~lost
             if record:
                 saved.append(torch.cat([env.qpos[:record], (~lost[:record, None]).float()], -1).cpu())
         out = {"near": near, "both": both, "held": best, "spin": spin, "edge": edge, "ok": best >= self.a.hold, "first": first,
@@ -227,15 +229,11 @@ class Pass:
         h = r["held"].clamp(max=self.a.hold) / self.a.hold
         return 0.5 * torch.exp(-r["near"] / 0.02) + 0.5 * r["both"].float() + 2 * h + h * (r["spin"] / 20).clamp(0, 1) - 0.3 * r["edge"].float()
 
-    @torch.no_grad()
-    def search(self, poses: torch.Tensor) -> None:
-        a, dev, C = self.a, self.dev, self.a.islands
-        torch.manual_seed(a.seed)
-        K = self.N // (C * a.repeats)
-        lo, hi = self.bounds()
-        n = len(FINGERS)
+    def begin(self, poses: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mean and spread that each population starts from."""
+        dev, C, n = self.dev, self.a.islands, len(FINGERS)
         fist = torch.tensor([1.4, 0.0, 1.5, 0.8], device=dev)
-        mu, sd = torch.zeros(C, self.DIM, device=dev), torch.zeros(C, self.DIM, device=dev)
+        mu, sd = torch.zeros(C, Pass.DIM, device=dev), torch.zeros(C, Pass.DIM, device=dev)
         for c in range(C):  # each population starts from one of the poses with both fingers in the V, the best placed of a few
             if len(poses):
                 k = poses[torch.randint(0, len(poses), (16,), device=dev)]
@@ -248,6 +246,18 @@ class Pass:
             mu[c, 3 + n + 6 : 3 + n + 10] = fist
         b = torch.tensor([0.02] * 3 + [0.25] * 3, device=dev)
         sd[:] = torch.cat([torch.tensor([1.5, 0.06, 0.06], device=dev), torch.full((n,), 0.2, device=dev), b, torch.full((n,), 0.3, device=dev), b])
+        return mu, sd
+
+    def before_test(self) -> None:
+        pass
+
+    @torch.no_grad()
+    def search(self, poses: torch.Tensor) -> None:
+        a, dev, C = self.a, self.dev, self.a.islands
+        torch.manual_seed(a.seed)
+        K = self.N // (C * a.repeats)
+        lo, hi = self.bounds()
+        mu, sd = self.begin(poses)
         sd0, t0, log = sd.clone(), time.time(), []
         rep = lambda x: x.repeat_interleave(a.repeats, 0)
         isl = torch.arange(C, device=dev).repeat_interleave(K)
@@ -274,6 +284,7 @@ class Pass:
         s = lambda x: x[: C * m * (self.N // (C * m))].float().view(C * m, -1).mean(-1)
         pick = s(self.fitness(r)).topk(min(8, C * m)).indices
         X = E[:, :m].reshape(C * m, -1)[pick]
+        self.before_test()
         r = self.rollout(full(X.repeat_interleave(self.N // len(X), 0)), self.tests, seed=99)
         s = lambda x: x[: len(X) * (self.N // len(X))].float().view(len(X), -1).mean(-1).tolist()
         for i, c in enumerate(pick.tolist()):

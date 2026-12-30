@@ -19,6 +19,13 @@ then, on top of that release; distill_chaplin.py makes the first such policy fro
         --controller checkpoints/balisong/chaplin/controller.pt --combos 0 --hinge_start 8e-4 \
         --grips runs/chaplin_grips/releases.pt --out runs/chaplin_release
 
+With --passes a share of the episodes starts just after the index finger has passed the spinning knife to the thumb
+(make_thumb_passes.py); the hand then blends from the end of the pass into the thumb chaplin:
+
+    ... -m scripts.balisong.train_chaplin --finger thumb --finger_up 45 --combos 0 --hinge_start 8e-4 \
+        --controller checkpoints/balisong/thumb_chaplin/controller.pt \
+        --passes runs/index_to_thumb/passes.pt --out runs/thumb_catch
+
     systemd-run --user --scope -p MemoryMax=24G --quiet .venv/bin/python -m scripts.balisong.train_chaplin \
         --controller runs/chaplin_feasibility/up30_stiff/locked.pt --minutes 60
 """
@@ -82,6 +89,10 @@ class Args:
     critic_first: int = 40  # with --grips: updates in which only the critic learns; it knows nothing about grips yet
     finger_std: float = 0.1  # with --grips: exploration of the other fingers at the start (of 0.5 rad)
     release: float = 0.3  # s, time the underlying controller takes from the hanging or gripping pose to the chaplin pose
+    passes: str | None = None  # start states just after a pass from the index finger, see above
+    pass_share: float = 0.7
+    circle_in: float = 0.1  # s, with --passes: time until the circles have their full size
+    centre_in: float = 1.0  # s, with --passes: time in which the centre of the circles moves from the end of the pass to the usual place
     ppo: PPOConfig = dataclasses.field(default_factory=lambda: PPOConfig(init_log_std=-1.4, min_std=0.08, minibatches=4, epochs=5))
 
 
@@ -94,7 +105,7 @@ class ChaplinEnv:
         self.ids = torch.tensor([self.sim.act[n] for n in self.names], device=self.dev)
         self.scale = torch.tensor(THUMB_SCALE if a.finger == "thumb" else SCALE + [0.5] * (len(self.names) - len(ACT)), device=self.dev)
         self.gen = torch.Generator(device=self.dev).manual_seed(a.seed)
-        self.grace = round(a.grace / self.dt) if a.entry else 0
+        self.grace = round(a.grace / self.dt) if a.entry or a.passes else 0
         self.testing = False  # tests use their own bank only, without the training grips
         self.lo = 1.0  # slowest start in the bank
         self.eval_bank = self.build_bank(0.0, 0.0) if a.entry else None
@@ -111,11 +122,16 @@ class ChaplinEnv:
             # the other starts are those that hung for a while (--settle), or as without --grips
             self.eval_bank, self.bank = self.grip_bank(self.eval_bank, test=True), self.extra or self.build_bank(0.0, 1.0)
             self.extra, self.extra_share = self.grip_bank(self.eval_bank, test=False), a.grip_share
+        if a.passes:
+            self.hang_bank = self.bank  # the usual spin, tested as well
+            self.eval_bank = self.pass_bank(self.bank, test=True)
+            self.extra, self.extra_share = self.pass_bank(self.bank, test=False), a.pass_share
         self.set_hinge(a.hinge_start)
         z = lambda *s: torch.zeros((self.N, *s), device=self.dev)
         self.tgt, self.b1, self.b2, self.X, self.spin, self.side = z(28), z(3), z(3), z(len(NAMES)), z(), z()
         self.phi, self.s, self.omega, self.slow, self.net, self.far, self.body_turns = (z() for _ in range(7))
         self.steps, self.prev, self.speed = z(), z(len(self.names)), z()
+        self.passed, self.row = z(), z().long()  # does the episode start after a pass, and which row of the bank is it
         self.tgt0, self.grip = z(28), z()  # grip: 0 no change of pose; 1 + the delay (s) before going from tgt0 to tgt
         self.reset(torch.ones(self.N, dtype=torch.bool, device=self.dev))
 
@@ -191,18 +207,39 @@ class ChaplinEnv:
         k = torch.multinomial(w, 16384, replacement=True, generator=self.gen)
         return [t[k] for t in (q, v, tgt, b1, b2, X, sg, speed, act, 1 + delay)]
 
+    def pass_bank(self, spins: list[torch.Tensor], test: bool) -> list[torch.Tensor]:
+        """Start states just after a pass; the pose and circles to go to come from the usual starts."""
+        g = {k: v.to(self.dev) for k, v in torch.load(self.a.passes)["test" if test else "train"].items() if k in ("qpos", "qvel", "act")}
+        n = len(g["qpos"])
+        print(f"passes for {'testing' if test else 'training'}: {n}", flush=True)
+        j = torch.randint(0, len(spins[0]), (n,), device=self.dev, generator=self.gen)
+        _, _, tgt, b1, b2, X, sg, speed = (t[j] for t in spins[:8])
+        return [g["qpos"], g["qvel"], tgt, b1, b2, X, sg, speed, g["act"], torch.full((n,), -1.0, device=self.dev)]  # grip -1: a pass
+
+    def body_spin(self) -> torch.Tensor:
+        """Speed of the blade's own rotation about the finger (rad/s)."""
+        R = quat_to_mat(self.env.xquat[:, self.env.knife_body_id])
+        w = (R @ self.env.qvel[:, self.env.kv + 3 : self.env.kv + 6, None]).squeeze(-1)
+        return torch.nan_to_num((w * self.sim.finger()[1]).sum(-1))
+
     def reset(self, mask: torch.Tensor) -> None:
         idx = mask.nonzero().squeeze(-1)
         if not len(idx):
             return
-        env = self.env
         j = torch.randint(0, len(self.bank[0]), (len(idx),), device=self.dev, generator=self.gen)
+        self.row[idx] = j
         rows = [t[j] for t in self.bank]
         if self.extra is not None and not self.testing:
             j = torch.randint(0, len(self.extra[0]), (len(idx),), device=self.dev, generator=self.gen)
             k = torch.rand(len(idx), device=self.dev, generator=self.gen) < self.extra_share
             rows = [torch.where(k.view(-1, *[1] * (r.dim() - 1)), t[j], r) for r, t in zip(rows, self.extra)]
+        self.put(idx, rows)
+
+    def put(self, idx: torch.Tensor, rows: list[torch.Tensor]) -> None:
+        """Start episodes in these worlds from these rows of a start bank."""
+        env = self.env
         q, v, tgt, b1, b2, X, sg, self.speed[idx], tgt0, self.grip[idx] = rows
+        self.passed[idx], self.grip[idx] = (self.grip[idx] < 0).float(), self.grip[idx].clamp(min=0)
         env.qpos[idx], env.qvel[idx], env.qacc_warmstart[idx], env.ctrl[idx] = q, v, 0, tgt0
         env.prev_action[idx] = env.ctrl_to_action(tgt0)
         self.tgt0[idx] = tgt0
@@ -212,6 +249,9 @@ class ChaplinEnv:
         self.phi[idx], self.s[idx] = phi[idx], s[idx]
         self.omega[idx] = sg[:, 0] * X[:, NAMES.index("omega0")]
         self.slow[idx] = X[:, NAMES.index("omega0")]
+        if self.a.passes:  # the knife spins as fast as the pass has left it
+            w, p = self.body_spin(), self.passed[idx] > 0
+            self.omega[idx[p]], self.slow[idx[p]] = w[idx[p]], w[idx[p]] * self.spin[idx[p]]
         for t in (self.net, self.far, self.body_turns, self.steps, self.prev):
             t[idx] = 0
 
@@ -225,6 +265,8 @@ class ChaplinEnv:
 
     def ramp(self) -> torch.Tensor:
         """0 while the fingers let go, then up to 1 as the hand goes to the chaplin pose; always 1 for the other starts."""
+        if self.a.passes:
+            return torch.where(self.passed > 0, (self.steps * self.dt / self.a.release).clamp(0, 1), torch.ones_like(self.steps))
         return torch.where(self.grip > 0, ((self.steps * self.dt - (self.grip - 1)) / self.a.release).clamp(0, 1), torch.ones_like(self.steps))
 
     def controller(self) -> torch.Tensor:
@@ -232,16 +274,25 @@ class ChaplinEnv:
         a = self.phi + self.spin * x["phase"]
         r = (x["amp"] + x["k_omega"] * (x["omega_ref"] - self.omega * self.spin)).clamp(0, 0.06)
         # from the gripping pose to the chaplin pose, then the circles; elsewhere w is 1 from the start
-        w = self.ramp()
-        r = r * w
-        x["amp_fe"], x["amp_aa"] = x["amp_fe"] * w, x["amp_aa"] * w
+        w = v = self.ramp()
+        b1, b2 = self.b1, self.b2
+        if self.a.passes:  # the knife spins already: circles soon, in the plane across the thumb as it points now
+            p = self.passed > 0
+            v = torch.where(p, (self.steps * self.dt / self.a.circle_in).clamp(0, 1), w)
+            _, _, n1, n2 = self.sim.finger()
+            b1, b2 = torch.where(p[:, None], n1, b1), torch.where(p[:, None], n2, b2)
+        r = r * v
+        x["amp_fe"], x["amp_aa"] = x["amp_fe"] * v, x["amp_aa"] * v
         c, act = self.tgt0 + (self.tgt - self.tgt0) * w[:, None], self.sim.act
         ds = (self.s - x["s0"]) * torch.where(self.grip > 1, w, 1.0)  # no tilting while the fingers let go
         (pitch, roll), (fe, aa) = TILT[self.a.finger], JOINTS[self.a.finger][:2]
         c[:, act[pitch]] += x["k_pitch"] * ds
         c[:, act[roll]] += x["k_roll"] * ds
-        circle = (r * a.cos())[:, None] * self.b1 + (r * a.sin())[:, None] * self.b2
-        c[:, [act[f"{k}_joint"] for k in "xyz"]] = self.sim.to_slides(circle)
+        circle = (r * a.cos())[:, None] * b1 + (r * a.sin())[:, None] * b2
+        xyz = [act[f"{k}_joint"] for k in "xyz"]
+        c[:, xyz] = self.sim.to_slides(circle)
+        if self.a.passes:
+            c[:, xyz] += self.tgt0[:, xyz] * (self.passed * (1 - self.steps * self.dt / self.a.centre_in).clamp(0, 1))[:, None]
         c[:, act[fe]] += x["amp_fe"] * (a + self.spin * x["phase_fe"]).cos()
         c[:, act[aa]] += x["amp_aa"] * (a + self.spin * x["phase_aa"]).cos()
         return torch.maximum(torch.minimum(c, self.env.act_hi), self.env.act_lo)
@@ -383,6 +434,7 @@ def main(a: Args) -> None:
         log.write(json.dumps({"tag": tag, **r}) + "\n")
         log.flush()
 
+    careful = bool(a.grips or a.passes and a.init)  # the policy to start from must not be spoilt
     if a.init:
         load_policy(ac, torch.load(a.init, map_location=dev, weights_only=False)["model"], e)
         if a.grips:
@@ -392,7 +444,7 @@ def main(a: Args) -> None:
     report("BASE controller only, free", evaluate(e, None, FREE, a.eval_steps))
     report("BASE controller only, stiff", evaluate(e, None, a.hinge_start, a.eval_steps))
     opt = torch.optim.Adam(ac.parameters(), lr=P.lr)
-    # With --grips the policy to start from is a sharp function of its inputs: one step of the usual size moves it a thousand
+    # With --grips or --passes the policy to start from is a sharp function of its inputs: one step of the usual size moves it a thousand
     # times too far (KL 17 to 90) and the skill is gone. So the actor starts with tiny steps, which grow while the KL is small.
     actor = [*ac.actor.parameters(), ac.log_std]
     actor_opt, actor_lr = torch.optim.Adam(actor, lr=3e-6), 3e-6
@@ -406,7 +458,7 @@ def main(a: Args) -> None:
     while (el := time.time() - t0) < 60 * a.minutes:
         with torch.no_grad():
             for t in range(T):
-                if not a.grips:  # there, a changing normaliser would spoil the policy that training starts from
+                if not careful:  # there, a changing normaliser would spoil the policy that training starts from
                     ac.obs_norm.update(obs)
                 on = ac.obs_norm(obs)
                 d = ac.dist(on)
@@ -433,8 +485,8 @@ def main(a: Args) -> None:
             ret = (adv + buf["val"]).reshape(-1)
             adv = adv.reshape(-1)
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
-        warming = bool(a.grips) and it < a.critic_first
-        if a.grips:
+        warming = careful and it < a.critic_first
+        if careful:
             with torch.no_grad():
                 old = ac.dist(b["obs"])
                 old = torch.distributions.Normal(old.mean.clone(), old.stddev.clone())
@@ -449,7 +501,7 @@ def main(a: Args) -> None:
                 vc = b["val"][i] + (v - b["val"][i]).clamp(-P.value_clip, P.value_clip)
                 loss = P.value_coef * torch.max((v - ret[i]).pow(2), (vc - ret[i]).pow(2)).mean()
                 opt.zero_grad(set_to_none=True)
-                if a.grips:
+                if careful:
                     loss.backward()
                     nn.utils.clip_grad_norm_(ac.critic.parameters(), P.max_grad_norm)
                     opt.step()  # only the critic has gradients here
@@ -479,7 +531,7 @@ def main(a: Args) -> None:
             tr, ln = torch.cat(ep_turns), torch.cat(ep_len)
             report("train", {"min": el / 60, "iter": it, "Msteps": it * N * T / 1e6, "hinge": e.hinge, "episode_turns": tr.mean().item(),
                              "episode_s": ln.mean().item() * e.dt, "full_episodes": (ln >= a.episode_steps).float().mean().item(),
-                             "std": ac.log_std.clamp(min=ac.min_log_std).exp().mean().item(), "lr_e6": 1e6 * (actor_lr if a.grips else lr), "kl": kl})
+                             "std": ac.log_std.clamp(min=ac.min_log_std).exp().mean().item(), "lr_e6": 1e6 * (actor_lr if careful else lr), "kl": kl})
             if tr.mean() >= a.advance_turns and e.hinge > FREE:
                 e.set_hinge(max(FREE, e.hinge * a.hinge_factor))
             if a.entry:
@@ -501,8 +553,8 @@ def main(a: Args) -> None:
         if time.time() - last_eval > 60 * a.eval_every:
             r = evaluate(e, ac, FREE, a.eval_steps)
             report("EVAL free", {"min": el / 60, **r})
-            if a.grips:
-                report("EVAL hanging start", {"min": el / 60, **evaluate(e, ac, FREE, a.eval_steps, bank=e.hang_bank)})
+            if a.grips or a.passes:
+                report("EVAL usual spin" if a.passes else "EVAL hanging start", {"min": el / 60, **evaluate(e, ac, FREE, a.eval_steps, bank=e.hang_bank)})
             if e.hinge > FREE:
                 report("EVAL current", {"min": el / 60, **evaluate(e, ac, e.hinge, a.eval_steps)})
             if r["mean_turns"] > best:
@@ -513,8 +565,8 @@ def main(a: Args) -> None:
 
     r = evaluate(e, ac, FREE, a.eval_steps)
     report("EVAL free, final", r)
-    if a.grips:
-        report("EVAL hanging start, final", evaluate(e, ac, FREE, a.eval_steps, bank=e.hang_bank))
+    if a.grips or a.passes:
+        report("EVAL usual spin, final" if a.passes else "EVAL hanging start, final", evaluate(e, ac, FREE, a.eval_steps, bank=e.hang_bank))
     if r["mean_turns"] > best:
         save("best_free.pt", eval=r)
     save("latest.pt")
