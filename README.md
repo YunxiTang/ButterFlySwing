@@ -110,16 +110,17 @@ The catch in the GIF is a rare good one: most knives in this test are already pa
 
 The three rows with practice are means over three training seeds.
 
-**Separate networks.** Four versions of the six-trick policy were trained equally long, with the same teachers:
+**A large enough policy.** Five versions of the six-trick policy were trained equally long, with the same teachers:
 
 | Structure | Weights | Seeds | Chaplin from rest | Lists of 9–12 tricks with two chaplins: average (range) |
 |---|---|---|---|---|
-| Single network | 0.8 M | 1 | 62.6% | 64% (62–66%) |
-| Wider single network | 2.9 M | 1 | 80.3% | 87% (83–90%) |
-| Mixture, partly copied from the teachers | 5.9 M | 3 | **92.1%** | 91% (87–93%) |
-| Mixture, all networks trained | 6.5 M | 1 | 89.5% | **94%** (93–95%) |
+| Small single network | 0.8 M | 3 | 63.4% | 64% (59–70%) |
+| Wide single network | 2.9 M | 1 | 80.3% | 87% (83–90%) |
+| Large single network | 6.3 M | 3 | 91.0% | 93% (91–96%) |
+| Mixture, partly copied from the teachers | 5.9 M | 3 | 92.1% | 91% (87–93%) |
+| Mixture, all networks trained | 6.5 M | 1 | 89.5% | 94% (93–95%) |
 
-Ranges cover the six lists and all seeds. Only the first mixture has three seeds, and the mixtures are larger than the single networks, so part of their lead may come from size. The included policy learned from an earlier version of the chaplin teacher and is not one of these four. The details are in the [paper draft](paper/handover.pdf).
+Ranges cover the six lists and all seeds. The small network is mainly too small: a single network as large as the mixture does at least as well, so separate networks are not necessary. The mixture's advantage is practical, since most tricks use only one of its small networks, about an eighth the size of the large one. The included policy is a mixture. It learned from an earlier version of the chaplin teacher and is not one of these five. The details are in the [paper draft](paper/handover.pdf).
 
 ### New spins (in progress)
 
@@ -338,7 +339,7 @@ All the included results come from runs that continued earlier ones, and we did 
 - **Blade contact.** It is penalised but still happens. The edge or tip touches the hand in 4–5% of catches out of the chaplin; in the first five tricks, the blade does so in 0.1% of steps.
 - **Mid-air catches.** Catching a thrown knife is unreliable.
 - **Closing after a catch.** A close right after the catch out of the chaplin gets stuck in about 1% of runs.
-- **Seeds.** Results come from one training seed per configuration, except for the comparison of practice and one of the mixtures in the comparison of structures, which have three.
+- **Seeds.** Results come from one training seed per configuration, except for the comparison of practice and three of the five networks in the comparison of sizes, which have three.
 
 ## Citation
 
