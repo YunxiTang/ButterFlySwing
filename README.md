@@ -120,7 +120,18 @@ The three rows with practice are means over three training seeds.
 | Mixture, partly copied from the teachers | 5.9 M | 3 | 92.1% | 91% (87–93%) |
 | Mixture, all networks trained | 6.5 M | 1 | 89.5% | 94% (93–95%) |
 
-Ranges cover the six lists and all seeds. The small network is mainly too small: a single network as large as the mixture does at least as well, so separate networks are not necessary. The mixture's advantage is practical, since most tricks use only one of its small networks, about an eighth the size of the large one. The included policy is a mixture. It learned from an earlier version of the chaplin teacher and is not one of these five. The details are in the [paper draft](paper/handover.pdf).
+Ranges cover the six lists and all seeds. The small network is mainly too small: a single network as large as the mixture does at least as well, so separate networks are not necessary. The mixture's advantage is practical, since most tricks use only one of its small networks, about an eighth the size of the large one. The included policy is a mixture. It learned from a different version of the chaplin teacher and is not one of these five.
+
+We also trained the large network with the teachers of the included policy, in the same three stages, and gave both the same tests (one seed each):
+
+| Test | Included mixture | Large single network |
+|---|---|---|
+| Chaplin from rest | 99.2% | 99.3% |
+| Catch, then two more tricks | 98.8–99.4% | 98.7–99.2% |
+| Lists of 6–10 tricks, chaplin last | 99.6% | 99.1% |
+| Lists of 9–12 tricks with two chaplins: average (range) | 96.1% (94.7–97.3%) | 94.9% (93.4–96.6%) |
+
+For the last row, the mixture was tested again next to the large network, which gave a slightly different range than the 95.3–97.5% above. The large network does nearly as well. The mixture's small lead may be chance, or come from its last teacher, which had practised on grips that the mixture left. The included policy stays the mixture. The details are in the [paper draft](paper/handover.pdf).
 
 ### New spins (in progress)
 
@@ -315,7 +326,7 @@ python -m scripts.balisong.distill_six --run_dir runs/six/m1 --init runs/six/d1/
     --teacher_share 0.1 --p_again 0.2 --base_weight 4 --chaplin_base_weight 4 --catch_weight 5 --exit_back 0.5
 ```
 
-To train one large network with the teachers of the published mixture and test both on the same lists, run `bash scripts/balisong/train_six_large.sh`. We estimate 6 to 7.5 hours on an RTX PRO 6000; with `DRY=1` it only checks that everything runs, in about 5 minutes.
+To train one large network with the teachers of the published mixture and test both on the same lists, run `bash scripts/balisong/train_six_large.sh`. It took just under 4 hours on an RTX PRO 6000; with `DRY=1` it only checks that everything runs, in about 5 minutes.
 
 All the included results come from runs that continued earlier ones, and we did not train the six-trick policy in one go; the notes with the [chaplin](checkpoints/balisong/chaplin_pickup/README.md) and the [six-trick policy](checkpoints/balisong/six_tricks/README.md) have the details. The stages before that are described with their checkpoints: [chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md).
 
@@ -338,8 +349,8 @@ All the included results come from runs that continued earlier ones, and we did 
 ## Limitations
 
 - **Simulation only.** The policy observes the exact state of the knife, and the contact parameters are not matched to a real knife.
-- **Arm limits.** We assume that a robot arm can move the hand at up to 1.7 m/s and 13 m/s², and turn it at up to 2.5 rad/s and 25 rad/s². The spin of the chaplin stays within these limits, and the catch exceeds them in 3% of steps. The first five tricks exceed them in 37% of steps, and the move that brings the knife onto the finger (about 0.4 s) in most steps.
-- **Blade contact.** It is penalised but still happens. The edge or tip touches the hand in 4–5% of catches out of the chaplin; in the first five tricks, the blade does so in 0.1% of steps.
+- **Arm limits.** We assume that a robot arm can move the hand at up to 1.7 m/s and 13 m/s², and turn it at up to 2.5 rad/s and 25 rad/s². The spin of the chaplin stays within these limits, and the catch exceeds them in 7–8% of steps. The first five tricks exceed them in 37% of steps, and the move that brings the knife onto the finger (about 0.4 s) in most steps.
+- **Blade contact.** It is penalised but still happens. The edge or tip touches the hand in 1–1.6% of catches out of the chaplin; in the first five tricks, the blade does so in 0.1% of steps.
 - **Mid-air catches.** Catching a thrown knife is unreliable.
 - **Closing after a catch.** A close right after the catch out of the chaplin gets stuck in about 1% of runs.
 - **Seeds.** Results come from one training seed per configuration, except for the comparison of practice and three of the five networks in the comparison of sizes, which have three.

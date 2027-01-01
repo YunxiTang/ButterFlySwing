@@ -297,7 +297,7 @@
   <div class="container">
     <h2>2. Mixture of Experts vs. Network Capacity</h2>
     <p class="lead">
-      Adding the index-finger <strong>Chaplin</strong> (learned backwards via joint pickup+spin co-training and a reverse curriculum) and the <strong>mid-spin catch</strong> overwhelmed the original 0.8M network. Splitting into a command-routed Mixture of Experts (one small net per trick + a learned classifier blending two catch nets) solved it—and a controlled comparison shows the gain is mostly capacity, while MoE runs ~7× fewer weights per step and freezes already-mastered tricks.
+      Adding the index-finger <strong>Chaplin</strong> (learned backwards via joint pickup+spin co-training and a reverse curriculum) and the <strong>mid-spin catch</strong> overwhelmed the original 0.8M network. Splitting into a command-routed Mixture of Experts (one small net per trick + a learned classifier blending two catch nets) solved it. A controlled comparison shows that the gain is mostly capacity: a single network as large as the mixture does at least as well. What the mixture offers is practical: outside the catch it uses ~7× fewer weights per step, and tricks it already knows stay fixed.
     </p>
     <table>
       <thead>
@@ -344,6 +344,40 @@
           <td>1</td>
           <td>89.5%</td>
           <td>93.8% (93–95%)</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="lead" style="margin-top: 24px; margin-bottom: 18px;">
+      <strong>With the final teachers (one seed each):</strong> the published policy is a mixture that learned from a gentler Chaplin and is not one of the five above. A large single network trained with the same teachers, in the same three stages, does nearly as well. The mixture's small lead may be chance, or come from its last teacher, which had practised on grips that the mixture left. For the last row, the mixture was tested again next to the large network, hence the slightly different range than the 95.3–97.5% above.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Test</th>
+          <th>Published Mixture</th>
+          <th>Large Single Network</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Chaplin from rest</td>
+          <td>99.2%</td>
+          <td>99.3%</td>
+        </tr>
+        <tr>
+          <td>Catch, then two more tricks</td>
+          <td>98.8–99.4%</td>
+          <td>98.7–99.2%</td>
+        </tr>
+        <tr>
+          <td>6–10 trick lists, Chaplin last</td>
+          <td>99.6%</td>
+          <td>99.1%</td>
+        </tr>
+        <tr>
+          <td>9–12 trick lists (2 Chaplins)</td>
+          <td>96.1% (94.7–97.3%)</td>
+          <td>94.9% (93.4–96.6%)</td>
         </tr>
       </tbody>
     </table>

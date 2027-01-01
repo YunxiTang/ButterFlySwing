@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Train one large network (6.3 million weights) on the six tricks, with the teachers of the published mixture: three stages from
-# the same small network, then the same tests for both policies. Takes 6 to 7.5 hours (estimate) on an RTX PRO 6000.
+# the same small network, then the same tests for both policies. Took just under 4 hours on an RTX PRO 6000.
 #
 #   CUDA_VISIBLE_DEVICES=0 bash scripts/balisong/train_six_large.sh [out_dir]     (default: runs/six_large)
 #

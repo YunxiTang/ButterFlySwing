@@ -45,7 +45,7 @@
 \printAffiliationsAndNotice{}
 
 \begin{abstract}
-How can one policy perform many dynamic skills in a row, when each skill starts from whatever state the last one left? We study this in simulation with a 22-joint hand and a butterfly knife (balisong). The knife's two hinges are passive, so every trick ends in a grip that the hand did not fully choose. Switching between good experts is not enough: two experts that open and close the knife in reverse succeed in 97 to 99\pct{} of trials alone, but never complete a second opening when they take turns. What matters is from which states the skills are practised. In a controlled comparison with three seeds, a policy that practises five tricks from their usual starts completes ten in a row in 0.5\pct{} of trials. The same amount of practice from grips that other tricks left gives 79.9\pct{}, and practice on whole sequences 96.4\pct{}. A spin around the index finger and the catch out of it then proved too much for the same small network. Splitting it into a mixture of small experts, one per trick, raises the success on long lists with two spins from 64 to 91\pct{} after equal training. This is mostly a matter of size: one network with as many weights as the mixture reaches 93\pct{} (means over three seeds). The mixture, however, uses only one small network at a time for most tricks. Our final policy, a mixture, chains six tricks. It completes 99.6\pct{} of random lists of six to ten tricks, and 95.3 to 97.5\pct{} of longer lists with two spins inside. Videos, checkpoints and code are available at \url{https://github.com/YunxiTang/ButterFlySwing}.
+How can one policy perform many dynamic skills in a row, when each skill starts from whatever state the last one left? We study this in simulation with a 22-joint hand and a butterfly knife (balisong). The knife's two hinges are passive, so every trick ends in a grip that the hand did not fully choose. Switching between good experts is not enough: two experts that open and close the knife in reverse succeed in 97 to 99\pct{} of trials alone, but never complete a second opening when they take turns. What matters is from which states the skills are practised. In a controlled comparison with three seeds, a policy that practises five tricks from their usual starts completes ten in a row in 0.5\pct{} of trials. The same amount of practice from grips that other tricks left gives 79.9\pct{}, and practice on whole sequences 96.4\pct{}. A spin around the index finger and the catch out of it then proved too much for the same small network. Splitting it into a mixture of small experts, one per trick, raises the success on long lists with two spins from 64 to 91\pct{} after equal training. This is mostly a matter of size: one network with as many weights as the mixture reaches 93\pct{} (means over three seeds). The mixture, however, uses only one small network at a time for most tricks. Our final policy, a mixture, chains six tricks. It completes 99.6\pct{} of random lists of six to ten tricks, and 95.3 to 97.5\pct{} of longer lists with two spins inside. The large single network, trained with the same teachers, comes within about one percentage point. Videos, checkpoints and code are available at \url{https://github.com/YunxiTang/ButterFlySwing}.
 \end{abstract}
 
 \section{Introduction}
@@ -57,7 +57,7 @@ We ask how \emph{one} policy can chain many such tricks. A butterfly knife, or b
 One policy for many tricks faces two problems. The first is the \emph{handover}: a skill is defined not only by what it achieves but also by the states it can start from, and in a sequence those are chosen by the skill before it~\citep{konidaris2009chaining,lee2021chaining,chen2023sequential}. The second is \emph{interference}: when one network learns every trick, improving one can disturb another~\citep{yu2020surgery}. We find that the first needs the right practice, and the second mostly a large enough policy.
 \begin{itemize}
 \item \textbf{Handovers depend on the training states.} A policy that practises five tricks from their usual starts masters each of them, but completes ten in a row in only 0.5\pct{} of trials, and it even loses handovers that it knew before. The same practice on states that other tricks leave gives 79.9\pct{}, and on whole sequences 96.4\pct{}. Most of the gain comes from the next trick, which learns to start from more grips. In sequences, the trick before it also learns to leave better ones, and this removes most of the remaining failures (\cref{sec:practice,fig:maps}).
-\item \textbf{Interference depends mostly on size.} Our final policy is a mixture of experts~\citep{jacobs1991adaptive}: one small network per trick, selected by the command, and two for the catch out of a spin, brought in by a classifier (\cref{fig:moe}). After equal training in simulation, it completes 91\pct{} of long lists with two spins, against 64\pct{} for a single network as small as one of its experts. But a single network with as many weights as the whole mixture completes 93\pct{} (three seeds each). Separate networks are thus not necessary. What they offer is that most tricks use only about a seventh as many weights at a time as the large network, and that a trick which is already known can be copied and left unchanged (\cref{sec:structure}).
+\item \textbf{Interference depends mostly on size.} Our final policy is a mixture of experts~\citep{jacobs1991adaptive}: one small network per trick, selected by the command, and two for the catch out of a spin, brought in by a classifier (\cref{fig:moe}). After equal training in simulation, it completes 91\pct{} of long lists with two spins, against 64\pct{} for a single network as small as one of its experts. But a single network with as many weights as the whole mixture completes 93\pct{} (three seeds each). With the teachers of the final policy, the two are about one point apart, here in favour of the mixture (one seed each). Separate networks are thus not necessary. What they offer is that most tricks use only about a seventh as many weights at a time as the large network, and that a trick which is already known can be copied and left unchanged (\cref{sec:structure}).
 \end{itemize}
 
 Neither replaces the other. The two reverse experts above \emph{are} a mixture with a perfect switch, and they fail (\cref{fig:puzzle}). Conversely, a small single network that practised whole sequences chains five tricks almost perfectly. Size became a problem when the sixth trick, the chaplin, in which the knife orbits the index finger, and the catch out of it had to be added without losing the other five.
@@ -375,33 +375,35 @@ Lists, two chaplins & 64.4 & 87.1 & 93.4 & 91.0 & 93.8 \\
 For the final policy, the chaplin and the catch were trained again with a cap on the motion of the hand's base, so that an arm could follow the spin (\cref{app:arm}). The mixture then continued with these teachers.
 
 \begin{table}[t]
-\caption{The six-trick policy (deterministic actions).}
+\caption{The six-trick policy, a mixture, and a large single network trained with the same teachers (success, \%, deterministic actions, one seed each).}
 \label{tab:six}
 \vskip 0.1in
 \centering
 \begin{small}
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lr@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
 \toprule
-Test & Success (\%) \\
+Test & Mixture & Large \\
 \midrule
-One of the first five tricks after another & 99.9--100 \\
-Open / reverse open, from rest & 99.9 / 99.5 \\
-Six half-flips in a row, usual / reverse & 99.9 / 99.2 \\
-Knife still held after a 5\,s wait & 98.6--100 \\
-Chaplin for 5\,s, after a closing & 99.8 \\
-Chaplin for 5\,s, from rest & 99.2 \\
-Catch out of the chaplin & 99.5--99.7 \\
-Catch, then two more tricks & 98.8--99.4 \\
-Lists of 6--10 tricks, chaplin last & 99.6 \\
-Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 \\
+One of the first five tricks after another & 99.9--100 & 99.9--100 \\
+Open / reverse open, from rest & 99.9 / 99.5 & 99.7 / 99.4 \\
+Six half-flips in a row, usual / reverse & 99.9 / 99.2 & -- \\
+Knife still held after a 5\,s wait & 98.6--100 & 99.1--100 \\
+Chaplin for 5\,s, after a closing & 99.8 & 99.8 \\
+Chaplin for 5\,s, from rest & 99.2 & 99.3 \\
+Catch out of the chaplin & 99.5--99.7 & 99.5--99.7 \\
+Catch, then two more tricks & 98.8--99.4 & 98.7--99.2 \\
+Lists of 6--10 tricks, chaplin last & 99.6 & 99.1 \\
+Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 & 93.4--96.6 \\
 \bottomrule
-\multicolumn{2}{@{}p{0.97\columnwidth}@{}}{\footnotesize \note{Ranges are over tricks or lists. Trials: 8192 per row or list for the chaplin and the catch; 5120 in total for lists that end with a chaplin; 2048 for flips; 1024 for each list with two.}}
+\multicolumn{3}{@{}p{0.97\columnwidth}@{}}{\footnotesize \note{Ranges are over tricks or lists. The large network was not tested on the flips. Trials: 8192 per row or list for the chaplin and the catch; 5120 in total for lists that end with a chaplin; 2048 for flips; 1024 for each list with two.}}
 \end{tabular}
 \end{small}
 \end{table}
 
 \textbf{Results.} \Cref{tab:six} summarises the tests. The chaplin stays within one percentage point of its two teachers, and the other five tricks are kept. For whole sequences, we drew ten random lists of six to ten tricks, each containing all six and ending with the chaplin. In 99.6\pct{} of trials, the policy completed its list and kept the knife orbiting for 2.5\,s. Six further lists contain two chaplins each, both followed by further tricks, and are completed in 95.3 to 97.5\pct{} of trials.
+
+\textbf{A large network instead.} We trained the large network of \cref{sec:structure} with the same teachers, in the same three stages and for about as many iterations. It does nearly as well (\cref{tab:six}). Tested again side by side, the mixture completes 94.7 to 97.3\pct{} of the lists with two chaplins and the large network 93.4 to 96.6\pct{}, or 96.1 and 94.9\pct{} on average. The mixture is ahead on five of the six lists, by up to 2.4 points, and its catch exceeds the limits of an arm in 7 to 8\pct{} of time steps, against 11\pct{}. With one seed each, this does not show that the structure is better. The last five-trick teacher had also practised on grips that the mixture left, which may favour the mixture.
 
 \textbf{What still fails.} Most of the failures after a catch are closings that get stuck in the caught grip, so the hardest handover is still the newest one. An earlier version of this policy shows how much it matters: its five-trick teacher had practised only from the grips of the catch expert, not from those of the policy itself, and it completed 91.8 to 95.8\pct{} of the lists with two chaplins. After more practice from the policy's own grips, with those that had failed repeated more often, it completes 95.3 to 97.5\pct{} (\cref{app:chaplin}).
 
@@ -416,11 +418,11 @@ Lists of 9--12 tricks, two chaplins inside & 95.3--97.5 \\
 
 All experiments are in simulation. The policy observes the exact knife state, which would have to be estimated on hardware, and the base is an idealised floating mount rather than an arm. The friction and contact parameters of the knife have not been matched to a real one. The motion is too fast for our assumed arm in 36.5\pct{} of the six-trick policy's ordinary time steps and in nearly all of the 0.4\,s in which the chaplin starts.
 
-Except for the comparison of practice (\cref{sec:practice}) and three of the networks in \cref{tab:single}, we report one training seed per configuration. Three seeds do not settle whether the large network or the mixture is better, and we have not trained a large network with the teachers of the final policy. The mixture needs a teacher or a label for every part, and does not find its own experts. Some of the steps that made a trick learnable changed several things at once; they are accounts of what worked, not ablations. The comparison in \cref{sec:practice} leaves out the chaplin and starts from a policy that had met every handover while imitating the experts. Blade contact is penalised but not excluded: in 1 to 1.6\pct{} of the catches the edge or tip touches the hand.
+Except for the comparison of practice (\cref{sec:practice}) and three of the networks in \cref{tab:single}, we report one training seed per configuration. Three seeds do not settle whether the large network or the mixture is better, and with the teachers of the final policy we have only one seed of each. The mixture needs a teacher or a label for every part, and does not find its own experts. Some of the steps that made a trick learnable changed several things at once; they are accounts of what worked, not ablations. The comparison in \cref{sec:practice} leaves out the chaplin and starts from a policy that had met every handover while imitating the experts. Blade contact is penalised but not excluded: in 1 to 1.6\pct{} of the catches the edge or tip touches the hand.
 
 \section{Conclusion}
 
-One policy chains six dynamic tricks with a butterfly knife in almost any order. What made this possible was above all practice on the states that the tricks leave for each other. Without this, even a perfect switch between good experts fails at the second or third trick. This practice changed both sides of a handover: the next trick learned to start from more grips and, only when whole sequences were practised, the trick before it learned to leave better ones. The second condition was a policy of sufficient size. Once a spin and its catch had to be added, a small network failed, while a mixture of small experts and one large network of the same size both succeeded. The mixture is a convenient way to provide this size, since most tricks use only a small part of it, but it is not what makes the tricks chain. Next steps are to train the large network with the final teachers, to keep all motions within the reach of an arm, and to move to hardware with a blunt training knife.
+One policy chains six dynamic tricks with a butterfly knife in almost any order. What made this possible was above all practice on the states that the tricks leave for each other. Without this, even a perfect switch between good experts fails at the second or third trick. This practice changed both sides of a handover: the next trick learned to start from more grips and, only when whole sequences were practised, the trick before it learned to leave better ones. The second condition was a policy of sufficient size. Once a spin and its catch had to be added, a small network failed, while a mixture of small experts and one large network of the same size both succeeded. The mixture is a convenient way to provide this size, since most tricks use only a small part of it, but it is not what makes the tricks chain. Next steps are to keep all motions within the reach of an arm and to move to hardware with a blunt training knife.
 
 \section*{AI Disclosure Statement}
 
