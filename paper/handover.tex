@@ -45,7 +45,7 @@
 \printAffiliationsAndNotice{}
 
 \begin{abstract}
-How can one policy perform many dynamic skills in a row, when each skill starts from whatever state the last one left? We study this in simulation with a 22-joint hand and a butterfly knife (balisong). The knife's two hinges are passive, so every trick ends in a grip that the hand did not fully choose. Switching between good experts is not enough: two experts that open and close the knife in reverse succeed in 97 to 99\pct{} of trials alone, but never complete a second opening when they take turns. What matters is from which states the skills are practised. In a controlled comparison with three seeds, a policy that practises five tricks from their usual starts completes ten in a row in 0.5\pct{} of trials. The same amount of practice from grips that other tricks left gives 79.9\pct{}, and practice on whole sequences 96.4\pct{}. A spin around the index finger and the catch out of it then proved too much for the same small network. Splitting it into a mixture of small experts, one per trick, raises the success on long lists with two spins from 64 to 91\pct{} after equal training. This is mostly a matter of size: one network with as many weights as the mixture reaches 93\pct{} (means over three seeds). The mixture, however, uses only one small network at a time for most tricks. Our final policy, a mixture, chains six tricks. It completes 99.6\pct{} of random lists of six to ten tricks, and 95.3 to 97.5\pct{} of longer lists with two spins inside.
+How can one policy perform many dynamic skills in a row, when each skill starts from whatever state the last one left? We study this in simulation with a 22-joint hand and a butterfly knife (balisong). The knife's two hinges are passive, so every trick ends in a grip that the hand did not fully choose. Switching between good experts is not enough: two experts that open and close the knife in reverse succeed in 97 to 99\pct{} of trials alone, but never complete a second opening when they take turns. What matters is from which states the skills are practised. In a controlled comparison with three seeds, a policy that practises five tricks from their usual starts completes ten in a row in 0.5\pct{} of trials. The same amount of practice from grips that other tricks left gives 79.9\pct{}, and practice on whole sequences 96.4\pct{}. A spin around the index finger and the catch out of it then proved too much for the same small network. Splitting it into a mixture of small experts, one per trick, raises the success on long lists with two spins from 64 to 91\pct{} after equal training. This is mostly a matter of size: one network with as many weights as the mixture reaches 93\pct{} (means over three seeds). The mixture, however, uses only one small network at a time for most tricks. Our final policy, a mixture, chains six tricks. It completes 99.6\pct{} of random lists of six to ten tricks, and 95.3 to 97.5\pct{} of longer lists with two spins inside. Videos, checkpoints and code are available at \url{https://github.com/YunxiTang/ButterFlySwing}.
 \end{abstract}
 
 \section{Introduction}
@@ -71,6 +71,30 @@ In summary, we contribute
 \end{itemize}
 
 All results are in simulation. They use one training seed per configuration, apart from the comparison of practice in \cref{sec:practice} and three of the five networks trained in simulation in \cref{sec:structure}, which have three.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=0.96\textwidth,y=0.96\textwidth,font=\footnotesize,inner sep=0pt]
+\node[anchor=north west] at (0,-0.0000) {\includegraphics[width=0.96\textwidth]{list_1.jpg}};
+\node[anchor=west] at (0.004,0.0095) {\textbf{1. Open} (0--0.40\,s)};
+\node[anchor=west] at (0.508,0.0095) {\textbf{2. Reverse close} (0.52--0.74\,s)};
+\draw[gray!60] (0,0.0205) -- (0.492,0.0205) (0.504,0.0205) -- (1,0.0205);
+\node[anchor=north west] at (0,-0.1340) {\includegraphics[width=0.96\textwidth]{list_2.jpg}};
+\node[anchor=west] at (0.004,-0.1245) {\textbf{3. Reverse open} (0.86--1.06\,s)};
+\node[anchor=west] at (0.508,-0.1245) {\textbf{5. Close} (1.62--1.86\,s)};
+\draw[gray!60] (0,-0.1135) -- (0.492,-0.1135) (0.504,-0.1135) -- (1,-0.1135);
+\node[anchor=north west] at (0,-0.2680) {\includegraphics[width=0.96\textwidth]{list_3.jpg}};
+\node[anchor=west] at (0.004,-0.2585) {\textbf{6. Chaplin: onto the finger} (2.06--2.26\,s)};
+\node[anchor=west] at (0.508,-0.2585) {\textbf{6. Chaplin: about one orbit} (2.90--3.17\,s)};
+\draw[gray!60] (0,-0.2475) -- (0.492,-0.2475) (0.504,-0.2475) -- (1,-0.2475);
+\node[anchor=north west] at (0,-0.4020) {\includegraphics[width=0.96\textwidth]{list_4.jpg}};
+\node[anchor=west] at (0.004,-0.3925) {\textbf{7. Open: catch out of the spin} (4.34--4.66\,s)};
+\node[anchor=west] at (0.508,-0.3925) {\textbf{8. Rollover} (4.77--4.93\,s)};
+\draw[gray!60] (0,-0.3815) -- (0.492,-0.3815) (0.504,-0.3815) -- (1,-0.3815);
+\end{tikzpicture}
+\caption{The six-trick policy performs one list of tricks, from a closed knife at rest and without a reset. Each half row shows four moments of one command, and the time that they span; the fourth and the ninth command, a rollover and a reverse closing, are left out. The seventh is an ordinary opening, but the knife is still spinning and has to be caught first. The list is that of \cref{fig:timeline}, in another trial. We chose one without blade contact; 97.7\pct{} of 512 trials completed the list.}
+\label{fig:strips}
+\end{figure*}
 
 \begin{figure}[t]
 \centering
@@ -148,30 +172,6 @@ All results are in simulation. They use one training seed per configuration, apa
 \textbf{Tricks.} \emph{Open} and \emph{close} take both hinges from below $20^\circ$ to above $160^\circ$ and back. The \emph{reverse} opening and closing do the same while the knife rolls the other way. In a \emph{rollover}, the open knife spins about its long axis in the fingers. In a \emph{chaplin}, it orbits the index finger, and an opening command then has to catch it. \Cref{fig:strips} shows several of them. A trick in which the knife leaves the hand (a \emph{drop}) never counts as a success. We also record how often the blade touches the hand.
 
 \textbf{Chaining.} The policy receives a command $k$, one of the six tricks. Once the end state of the trick has held for 0.1\,s, a new command arrives that fits the state of the knife: an open knife can be closed in either direction or rolled over, a closed one opened in either direction or taken into a chaplin. The state is never reset in between. A list of tricks succeeds only if every one of them does, so a policy that succeeds in 98\pct{} of tricks completes only 82\pct{} of lists of ten.
-
-\begin{figure*}[t]
-\centering
-\begin{tikzpicture}[x=0.96\textwidth,y=0.96\textwidth,font=\footnotesize,inner sep=0pt]
-\node[anchor=north west] at (0,-0.0000) {\includegraphics[width=0.96\textwidth]{list_1.jpg}};
-\node[anchor=west] at (0.004,0.0095) {\textbf{1. Open} (0--0.40\,s)};
-\node[anchor=west] at (0.508,0.0095) {\textbf{2. Reverse close} (0.52--0.74\,s)};
-\draw[gray!60] (0,0.0205) -- (0.492,0.0205) (0.504,0.0205) -- (1,0.0205);
-\node[anchor=north west] at (0,-0.1340) {\includegraphics[width=0.96\textwidth]{list_2.jpg}};
-\node[anchor=west] at (0.004,-0.1245) {\textbf{3. Reverse open} (0.86--1.06\,s)};
-\node[anchor=west] at (0.508,-0.1245) {\textbf{5. Close} (1.62--1.86\,s)};
-\draw[gray!60] (0,-0.1135) -- (0.492,-0.1135) (0.504,-0.1135) -- (1,-0.1135);
-\node[anchor=north west] at (0,-0.2680) {\includegraphics[width=0.96\textwidth]{list_3.jpg}};
-\node[anchor=west] at (0.004,-0.2585) {\textbf{6. Chaplin: onto the finger} (2.06--2.26\,s)};
-\node[anchor=west] at (0.508,-0.2585) {\textbf{6. Chaplin: about one orbit} (2.90--3.17\,s)};
-\draw[gray!60] (0,-0.2475) -- (0.492,-0.2475) (0.504,-0.2475) -- (1,-0.2475);
-\node[anchor=north west] at (0,-0.4020) {\includegraphics[width=0.96\textwidth]{list_4.jpg}};
-\node[anchor=west] at (0.004,-0.3925) {\textbf{7. Open: catch out of the spin} (4.34--4.66\,s)};
-\node[anchor=west] at (0.508,-0.3925) {\textbf{8. Rollover} (4.77--4.93\,s)};
-\draw[gray!60] (0,-0.3815) -- (0.492,-0.3815) (0.504,-0.3815) -- (1,-0.3815);
-\end{tikzpicture}
-\caption{The six-trick policy performs one list of tricks, from a closed knife at rest and without a reset. Each half row shows four moments of one command, and the time that they span; the fourth and the ninth command, a rollover and a reverse closing, are left out. The seventh is an ordinary opening, but the knife is still spinning and has to be caught first. The list is that of \cref{fig:timeline}, in another trial. We chose one without blade contact; 97.7\pct{} of 512 trials completed the list.}
-\label{fig:strips}
-\end{figure*}
 
 \section{Experts That Do Not Chain}
 \label{sec:experts}

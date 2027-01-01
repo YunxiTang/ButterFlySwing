@@ -79,6 +79,7 @@ class Args:
     speed_step: float = 0.1  # with --entry: the slowest start (share of the usual spin) goes down by this ...
     advance_share: float = 0.7  # ... each time this share of the slowest starts last the whole episode
     sharpa_root: str = "../third_party/sharpa-urdf-usd-xml"
+    device: str = "cuda:0"
     seed: int = 0
     settle: float = 0.0  # s, with --entry: a share of the starts has hung for up to this long; the test uses the longer half
     settle_share: float = 0.7
@@ -99,7 +100,7 @@ class Args:
 class ChaplinEnv:
     def __init__(self, a: Args):
         self.a = a
-        self.sim = Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, finger=a.finger, finger_up=a.finger_up, seed=a.seed))
+        self.sim = Chaplin(SimArgs(num_envs=a.num_envs, sharpa_root=a.sharpa_root, finger=a.finger, finger_up=a.finger_up, device=a.device, seed=a.seed))
         self.env, self.dev, self.N, self.dt = self.sim.env, self.sim.dev, a.num_envs, self.sim.dt
         self.names = joint_names(a)
         self.ids = torch.tensor([self.sim.act[n] for n in self.names], device=self.dev)
@@ -169,9 +170,7 @@ class ChaplinEnv:
                 stop = settle[0] + (settle[1] - settle[0]) * torch.rand(self.N, device=self.dev, generator=self.gen)
                 q, v = self.env.qpos.clone(), self.env.qvel.clone()
                 for t in range(round(settle[1] / self.dt)):
-                    torch.cuda.synchronize(self.dev)
-                    self.env.wp.capture_launch(self.env._step_graph)  # start() has set the targets
-                    self.env.wp.synchronize_device(self.env.cfg.device)
+                    self.env._step_physics()  # start() has set the targets
                     now = (t + 1) * self.dt <= stop
                     q[now], v[now] = self.env.qpos[now], self.env.qvel[now]
                 self.env.qpos[:], self.env.qvel[:] = q, v
@@ -307,9 +306,7 @@ class ChaplinEnv:
         c = torch.maximum(torch.minimum(torch.nan_to_num(c), env.act_hi), env.act_lo)
         env.ctrl[:] = c
         env.prev_action[:] = env.ctrl_to_action(c)
-        torch.cuda.synchronize(self.dev)
-        env.wp.capture_launch(env._step_graph)
-        env.wp.synchronize_device(env.cfg.device)
+        env._step_physics()
         phi, s, on = self.sim.track()
         d = torch.nan_to_num(wrap(phi - self.phi))
         self.phi, self.s = torch.nan_to_num(phi), torch.nan_to_num(s)

@@ -312,9 +312,7 @@ class Chaplin:
                 c[:, self.act[JOINTS[self.a.finger][0]]] += x["amp_fe"] * (a + spin * x["phase_fe"]).cos()
                 c[:, self.act[JOINTS[self.a.finger][1]]] += x["amp_aa"] * (a + spin * x["phase_aa"]).cos()
             env.ctrl[:] = torch.maximum(torch.minimum(torch.nan_to_num(c), env.act_hi), env.act_lo)
-            torch.cuda.synchronize(self.dev)
-            env.wp.capture_launch(env._step_graph)
-            env.wp.synchronize_device(env.cfg.device)
+            env._step_physics()
             new, s, on = self.track()
             d = torch.nan_to_num(wrap(new - phi))
             omega = 0.8 * omega + 0.2 * d / self.dt

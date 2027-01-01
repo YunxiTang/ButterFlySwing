@@ -88,7 +88,7 @@ class PickupEnv(ChaplinEnv):
         cfg = json.loads((Path(a.chaplin).parent / "config.json").read_text())
         self.ready = False
         super().__init__(ChaplinArgs(num_envs=a.num_envs, seed=a.seed, controller=f"{C}/chaplin/controller.pt", combos=(0,), entry=True, grace=cfg["grace"],
-                                     hinge_start=FREE, grips=cfg["grips"], sharpa_root=a.sharpa_root))
+                                     hinge_start=FREE, grips=cfg["grips"], sharpa_root=a.sharpa_root, device=a.device))
         ck = torch.load(a.chaplin, map_location=self.dev, weights_only=False)
         self.expert = ActorCritic(ck["obs_dim"], len(self.names), PPOConfig(**ck["ppo"])).to(self.dev)
         init = torch.load(a.init, map_location=self.dev, weights_only=False)
@@ -230,9 +230,7 @@ class PickupEnv(ChaplinEnv):
         last, v0 = env.prev_action.clone(), env.qvel[:, :6].clone()
         env.ctrl[:] = c
         env.prev_action[:] = env.ctrl_to_action(c)
-        torch.cuda.synchronize(self.dev)
-        env.wp.capture_launch(env._step_graph)
-        env.wp.synchronize_device(env.cfg.device)
+        env._step_physics()
         phi, s, on = self.sim.track()
         d = torch.nan_to_num(torch.remainder(phi - self.phi + math.pi, 2 * math.pi) - math.pi)
         self.phi, self.s = torch.nan_to_num(phi), torch.nan_to_num(s)
@@ -302,7 +300,8 @@ def evaluate(e: PickupEnv, ac: ActorCritic, take_prob: float = 0.3, spin: int | 
 
 def main(a: Args) -> None:
     torch.manual_seed(a.seed)
-    torch.cuda.set_device(a.device)
+    if a.device.startswith("cuda"):
+        torch.cuda.set_device(a.device)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(dataclasses.asdict(a), indent=1))

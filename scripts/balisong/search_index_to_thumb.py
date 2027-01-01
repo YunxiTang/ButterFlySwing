@@ -195,9 +195,7 @@ class Pass:
             wA, wB = (now / tA).clamp(0, 1), ((now - tA) / tB).clamp(0, 1)
             c = u0 + (keys[0] - u0) * wA
             env.ctrl[:] = c + (keys[1] - c) * wB
-            torch.cuda.synchronize(self.dev)
-            env.wp.capture_launch(env._step_graph)
-            env.wp.synchronize_device(env.cfg.device)
+            env._step_physics()
             _, _, on_i = self.at("index")
             _, _, on_t = self.at("thumb")
             off, axis = self.in_v("thumb")

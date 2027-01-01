@@ -234,20 +234,24 @@ class BalisongWarpEnv:
         self.step_count = torch.zeros(N, dtype=torch.long, device=self.device)
 
         # warm up the kernels, then capture one control step (n_substeps physics steps) and one
-        # position pass (kinematics + collision, used by resets) as CUDA graphs
+        # position pass (kinematics + collision, used by resets) as CUDA graphs (when on CUDA)
+        self._step_graph = None
+        self._fwd_graph = None
         with wp.ScopedDevice(cfg.device):
             mjw.step(self.m, self.d)
             mjw.fwd_position(self.m, self.d)
-            with wp.ScopedCapture() as cap:
-                for _ in range(self.n_substeps):
-                    mjw.step(self.m, self.d)
-                mjw.kinematics(self.m, self.d)  # body poses for the final qpos (mj_step leaves them one substep behind)
-            self._step_graph = cap.graph
-            with wp.ScopedCapture() as cap:
-                mjw.fwd_position(self.m, self.d)
-            self._fwd_graph = cap.graph
+            if self.device.type == "cuda":
+                with wp.ScopedCapture() as cap:
+                    for _ in range(self.n_substeps):
+                        mjw.step(self.m, self.d)
+                    mjw.kinematics(self.m, self.d)  # body poses for the final qpos (mj_step leaves them one substep behind)
+                self._step_graph = cap.graph
+                with wp.ScopedCapture() as cap:
+                    mjw.fwd_position(self.m, self.d)
+                self._fwd_graph = cap.graph
 
-        self.build_state_bank(cfg.reset.state_bank_size)
+        bank_size = cfg.reset.state_bank_size if self.device.type == "cuda" else min(cfg.reset.state_bank_size, max(16, 4 * N))
+        self.build_state_bank(bank_size)
         self.reset()
 
     # ----------------------------------------------------------------------------- model indexing
@@ -355,10 +359,26 @@ class BalisongWarpEnv:
         return torch.cat([base, ctrl[:, 6:]], -1)
 
     def _forward_position(self) -> None:
-        """Kinematics + collision for all worlds (cheap: replays a captured CUDA graph)."""
-        torch.cuda.synchronize(self.device)
-        self.wp.capture_launch(self._fwd_graph)
-        self.wp.synchronize_device(self.cfg.device)
+        """Kinematics + collision for all worlds (cheap: replays a captured CUDA graph on GPU)."""
+        if self._fwd_graph is not None:
+            torch.cuda.synchronize(self.device)
+            self.wp.capture_launch(self._fwd_graph)
+            self.wp.synchronize_device(self.cfg.device)
+        else:
+            with self.wp.ScopedDevice(self.cfg.device):
+                self.mjw.fwd_position(self.m, self.d)
+
+    def _step_physics(self) -> None:
+        """Advance n_substeps of physics + final kinematics (CUDA graph on GPU, direct calls on CPU)."""
+        if self._step_graph is not None:
+            torch.cuda.synchronize(self.device)
+            self.wp.capture_launch(self._step_graph)
+            self.wp.synchronize_device(self.cfg.device)
+        else:
+            with self.wp.ScopedDevice(self.cfg.device):
+                for _ in range(self.n_substeps):
+                    self.mjw.step(self.m, self.d)
+                self.mjw.kinematics(self.m, self.d)
 
     def palm_frame(self):
         p = self.xpos[:, self.palm_id]
@@ -637,9 +657,7 @@ class BalisongWarpEnv:
             self.base_x, self.base_v = limit_base(self.base_x, self.base_v, self.ctrl[:, :6], self.cfg.arm_share, self.cfg.control_dt)
             self.ctrl[:, :6] = torch.minimum(torch.maximum(self.base_x + self.base_lag * self.base_v, self.act_lo[:6]), self.act_hi[:6])
         self.prev_action[:] = action
-        torch.cuda.synchronize(self.device)
-        self.wp.capture_launch(self._step_graph)
-        self.wp.synchronize_device(self.cfg.device)
+        self._step_physics()
         self.step_count += 1
 
         obs = self.observe()
