@@ -217,7 +217,7 @@ First three rows: 6 s tests. Success means still on the finger at the end, at le
 Requirements: Linux, an NVIDIA GPU and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
-git clone https://github.com/YunxiTang/ButterFlySwing.git
+git clone -b balisong https://github.com/YunxiTang/ButterFlySwing.git
 cd ButterFlySwing
 uv sync --all-extras
 source .venv/bin/activate
@@ -315,6 +315,8 @@ python -m scripts.balisong.distill_six --run_dir runs/six/m1 --init runs/six/d1/
     --teacher_share 0.1 --p_again 0.2 --base_weight 4 --chaplin_base_weight 4 --catch_weight 5 --exit_back 0.5
 ```
 
+To train one large network with the teachers of the published mixture and test both on the same lists, run `bash scripts/balisong/train_six_large.sh`. We estimate 6 to 7.5 hours on an RTX PRO 6000; with `DRY=1` it only checks that everything runs, in about 5 minutes.
+
 All the included results come from runs that continued earlier ones, and we did not train the six-trick policy in one go; the notes with the [chaplin](checkpoints/balisong/chaplin_pickup/README.md) and the [six-trick policy](checkpoints/balisong/six_tricks/README.md) have the details. The stages before that are described with their checkpoints: [chaplin](checkpoints/balisong/chaplin/README.md), [chaplin_entry](checkpoints/balisong/chaplin_entry/README.md), [chaplin_release](checkpoints/balisong/chaplin_release/README.md).
 
 ## Repository structure
@@ -325,6 +327,7 @@ All the included results come from runs that continued earlier ones, and we did 
 | [metamotivo/evaluations/balisong.py](metamotivo/evaluations/balisong.py) | zero-shot evaluation and trick rewards |
 | [scripts/balisong](scripts/balisong) | expert training, data generation, playback, Blender rendering, world-model experiments |
 | [checkpoints/balisong/six_tricks](checkpoints/balisong/six_tricks/README.md) | the six-trick policy, with test results |
+| [checkpoints/balisong/six_large](checkpoints/balisong/six_large/README.md) | inputs for training one large network (no trained policy) |
 | [checkpoints/balisong/five_tricks](checkpoints/balisong/five_tricks/README.md) | the five-trick policy that it grew out of |
 | [checkpoints/balisong/td_jepa_c_bc3](checkpoints/balisong/td_jepa_c_bc3/README.md) | the zero-shot agent |
 | [checkpoints/balisong/ppo_experts](checkpoints/balisong/ppo_experts/README.md) | one expert per trick, with test results |
