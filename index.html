@@ -141,6 +141,7 @@
     .bar-val { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 
     /* Tables */
+    .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
     th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
     th { background: var(--surface); font-weight: 600; color: var(--muted); font-size: 13px; }
@@ -194,6 +195,9 @@
     @media (max-width: 640px) {
       .bar-row { grid-template-columns: 1fr; gap: 4px; }
       .bar-val { text-align: left; }
+      table { font-size: 12px; }
+      th { font-size: 11px; }
+      th, td { padding: 8px 6px; }
     }
   </style>
 </head>
@@ -299,6 +303,7 @@
     <p class="lead">
       Adding the index-finger <strong>Chaplin</strong> (learned backwards via joint pickup+spin co-training and a reverse curriculum) and the <strong>mid-spin catch</strong> overwhelmed the original 0.8M network. Splitting into a command-routed Mixture of Experts (one small net per trick + a learned classifier blending two catch nets) solved it. A controlled comparison shows that the gain is mostly capacity: a single network as large as the mixture does at least as well. What the mixture offers is practical: outside the catch it uses ~7× fewer weights per step, and tricks it already knows stay fixed.
     </p>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr>
@@ -347,9 +352,11 @@
         </tr>
       </tbody>
     </table>
+    </div>
     <p class="lead" style="margin-top: 24px; margin-bottom: 18px;">
       <strong>With the final teachers (one seed each):</strong> the published policy is a mixture that learned from a gentler Chaplin and is not one of the five above. A large single network trained with the same teachers, in the same three stages, does nearly as well. The mixture's small lead may be chance, or come from its last teacher, which had practised on grips that the mixture left. For the last row, the mixture was tested again next to the large network, hence the slightly different range than the 95.3–97.5% above.
     </p>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr>
@@ -381,6 +388,7 @@
         </tr>
       </tbody>
     </table>
+    </div>
   </div>
 </section>
 
